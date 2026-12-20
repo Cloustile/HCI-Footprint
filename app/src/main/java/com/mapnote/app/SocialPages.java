@@ -1,6 +1,8 @@
 package com.mapnote.app;
 
 import android.graphics.Bitmap;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.format.DateUtils;
@@ -16,8 +18,10 @@ import android.widget.TextView;
 import java.security.GeneralSecurityException;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 
 import static com.mapnote.app.JournalStore.Attachment;
+import static com.mapnote.app.JournalStore.Note;
 import static com.mapnote.app.MainActivity.*;
 import static com.mapnote.app.SocialStore.Entry;
 import static com.mapnote.app.SocialStore.Match;
@@ -119,6 +123,9 @@ final class SocialPages {
                 app.addGap(actions, 8);
                 actions.addView(app.action("发消息", WHITE, ACCENT, () -> chat(id, () -> profile(id, back))), app.weighted());
                 card.addView(actions);
+            } else {
+                app.space(card, 6);
+                card.addView(app.text("互相关注后可发消息、查看好友足迹", 13, MUTED, false));
             }
         }
         body.addView(card);
@@ -196,7 +203,9 @@ final class SocialPages {
             return;
         }
         for (Match friend : friends) {
-            userCard(body, friend.user, "", () -> app.showFootprint(friend.user.id, true, reopen));
+            String summary = friend.percent < 0 ? "暂无足迹"
+                    : "亲密度 " + friend.percent + "% · 共同去过 " + friend.shared + " 处";
+            userCard(body, friend.user, summary, () -> app.showFootprint(friend.user.id, true, reopen));
         }
     }
 
@@ -298,9 +307,39 @@ final class SocialPages {
     }
 
     void plaza(int tab, boolean visited) {
+        plaza(tab, visited, new FeedPosition());
+    }
+
+    // Keep the first visible row stable even if a refreshed feed changes above it.
+    private static final class FeedPosition {
+        String noteId;
+        int offset, scrollY;
+
+        void bind(LinearLayout body) {
+            ScrollView scroll = (ScrollView) body.getParent();
+            scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+                scrollY = y;
+                for (int i = 0; i < body.getChildCount(); i++) {
+                    View row = body.getChildAt(i);
+                    if (row.getTag() instanceof String && row.getBottom() > y) {
+                        noteId = (String) row.getTag();
+                        offset = y - row.getTop();
+                        return;
+                    }
+                }
+            });
+            if (scrollY > 0) scroll.post(() -> {
+                View row = body.findViewWithTag(noteId);
+                scroll.scrollTo(0, row == null ? scrollY : row.getTop() + offset);
+            });
+        }
+    }
+
+    private void plaza(int tab, boolean visited, FeedPosition position) {
+        Runnable resume = () -> plaza(tab, visited, position);
         LinearLayout filters = app.tabs(new String[]{"推荐", "关注", "找搭子"}, tab, target -> plaza(target, visited));
         LinearLayout body = app.openPage("广场", "地图", app::showHome,
-                app.icon(MapIcon.Symbol.SEARCH, "找用户", PAPER, ACCENT, () -> directory(() -> plaza(tab, visited))), filters);
+                app.icon(MapIcon.Symbol.SEARCH, "找用户", PAPER, ACCENT, () -> directory(resume)), filters);
         if (tab == 2) {
             matches(body, visited);
             return;
@@ -308,14 +347,40 @@ final class SocialPages {
         List<Entry> entries = social.entries(viewer, null);
         entries.removeIf(entry -> entry.author.id.equals(viewer) || (tab == 0
                 ? !"public".equals(entry.note.visibility) : !social.follows(viewer, entry.author.id)));
-        noteFeed(body, entries, tab == 0 ? "暂无公开笔记" : "暂无关注动态", () -> plaza(tab, visited));
+        noteFeed(body, entries, tab == 0 ? "暂无公开笔记" : "暂无关注动态", resume, true);
+        position.bind(body);
     }
 
     private void directory(Runnable back) {
+        directory(back, "");
+    }
+
+    private void directory(Runnable back, String query) {
         LinearLayout body = app.openPage("找用户", "广场", back, null);
         List<User> users = social.users();
         users.removeIf(user -> user.id.equals(viewer));
-        for (User user : users) userCard(body, user, user.bio, () -> profile(user.id, () -> directory(back)));
+        EditText field = app.input("搜索昵称", query, true);
+        body.addView(field);
+        app.space(body, 10);
+        LinearLayout results = app.column();
+        body.addView(results);
+        Runnable filter = () -> {
+            results.removeAllViews();
+            String keyword = field.getText().toString().trim().toLowerCase(Locale.ROOT);
+            for (User user : users) {
+                if (user.name.toLowerCase(Locale.ROOT).contains(keyword)) {
+                    userCard(results, user, user.bio,
+                            () -> profile(user.id, () -> directory(back, field.getText().toString())));
+                }
+            }
+            if (results.getChildCount() == 0) app.emptyState(results, "没有找到该昵称，试试其他关键词");
+        };
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { filter.run(); }
+        });
+        filter.run();
     }
 
     private void matches(LinearLayout body, boolean visited) {
@@ -323,19 +388,31 @@ final class SocialPages {
                 target -> plaza(2, target == 0)));
         app.space(body, 10);
         User user = social.user(viewer);
-        if (!user.matching) {
-            LinearLayout item = app.card();
-            item.addView(app.action("开启找搭子", ACCENT, WHITE, () -> {
-                social.updateProfile(viewer, user.name, user.bio, user.avatar, true);
-                plaza(2, visited);
-            }));
-            body.addView(item);
+        LinearLayout item = app.card();
+        item.addView(app.text("重合度为共同地点数除以双方合计的不同地点数。开启后，其他参与者可看到重合度和共同地点数。",
+                13, MUTED, false));
+        app.space(item, 6);
+        item.addView(app.action(user.matching ? "关闭找搭子" : "开启找搭子",
+                user.matching ? PALE : ACCENT, user.matching ? ACCENT : WHITE, () -> {
+                    social.updateProfile(viewer, user.name, user.bio, user.avatar, !user.matching);
+                    plaza(2, visited);
+                }));
+        body.addView(item);
+        if (!user.matching) return;
+        app.space(body, 10);
+        if (social.locations(viewer, visited).isEmpty()) {
+            app.emptyState(body, visited ? "还没有打卡记录。打卡后，就能看到谁也去过那里。"
+                    : "还没有想去的地点。收藏后，就能看到谁也想去。");
+            app.space(body, 8);
+            body.addView(app.action(visited ? "去地图打卡" : "去地图收藏", ACCENT, WHITE, app::showHome));
             return;
         }
         List<Match> matches = social.matches(viewer, visited);
-        if (matches.isEmpty()) app.emptyState(body, "暂无匹配");
-        for (Match match : matches) userCard(body, match.user, "重合度 " + match.percent + "%",
-                () -> profile(match.user.id, () -> plaza(2, visited)));
+        if (matches.isEmpty()) app.emptyState(body, visited ? "暂时没有人和你去过相同的地点" : "暂时没有人和你想去相同的地点");
+        for (Match match : matches) {
+            String summary = "重合度 " + match.percent + "% · 共同" + (visited ? "去过 " : "想去 ") + match.shared + " 处";
+            userCard(body, match.user, summary, () -> profile(match.user.id, () -> plaza(2, visited)));
+        }
     }
 
     private void userCard(LinearLayout body, User user, String subtitle, Runnable choose) {
@@ -365,6 +442,11 @@ final class SocialPages {
     }
 
     private void noteFeed(LinearLayout body, List<Entry> entries, String emptyMessage, Runnable refresh) {
+        noteFeed(body, entries, emptyMessage, refresh, false);
+    }
+
+    private void noteFeed(LinearLayout body, List<Entry> entries, String emptyMessage, Runnable refresh,
+                          boolean inlineActions) {
         if (entries.isEmpty()) {
             app.emptyState(body, emptyMessage);
             return;
@@ -374,10 +456,11 @@ final class SocialPages {
         for (int i = 0; i < entries.size(); i += columns) {
             LinearLayout line = app.row();
             line.setGravity(Gravity.TOP);
-            line.addView(noteCard(entries.get(i), refresh), app.weighted());
+            line.setTag(entries.get(i).note.id);
+            line.addView(noteCard(entries.get(i), refresh, inlineActions), app.weighted());
             if (columns == 2) {
                 app.addGap(line, 8);
-                if (i + 1 < entries.size()) line.addView(noteCard(entries.get(i + 1), refresh), app.weighted());
+                if (i + 1 < entries.size()) line.addView(noteCard(entries.get(i + 1), refresh, inlineActions), app.weighted());
                 else line.addView(new View(app), app.weighted());
             }
             body.addView(line);
@@ -385,7 +468,7 @@ final class SocialPages {
         }
     }
 
-    private LinearLayout noteCard(Entry entry, Runnable refresh) {
+    private LinearLayout noteCard(Entry entry, Runnable refresh, boolean inlineActions) {
         LinearLayout card = app.card();
         app.pad(card, 9, 9, 9, 4);
         Runnable openNote = () -> noteDetail(entry, refresh);
@@ -399,6 +482,9 @@ final class SocialPages {
         place.setMaxLines(1);
         place.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(place);
+        if (viewer.equals(entry.author.id)) {
+            card.addView(app.text(Note.LABELS[entry.note.visibilityIndex()], 12, MUTED, false));
+        }
         if (!entry.note.body.isEmpty()) {
             app.space(card, 5);
             TextView excerpt = app.text(entry.note.body, 13, MUTED, false);
@@ -422,6 +508,15 @@ final class SocialPages {
         card.addView(author);
         app.divider(card);
         LinearLayout actions = app.row();
+        noteActions(actions, entry, inlineActions ? null : refresh);
+        card.addView(actions);
+        return card;
+    }
+
+    private void noteActions(LinearLayout actions, Entry entry, Runnable refreshPage) {
+        actions.removeAllViews();
+        // Profiles and saved notes also need to refresh their counters or membership.
+        Runnable refresh = refreshPage != null ? refreshPage : () -> noteActions(actions, entry, null);
         boolean liked = social.liked(viewer, entry);
         int likes = social.likes(entry);
         actions.addView(app.toggleIcon(MapIcon.Symbol.HEART, (liked ? "取消赞" : "点赞") + "，" + likes + " 个赞",
@@ -431,8 +526,6 @@ final class SocialPages {
         actions.addView(count, app.weighted());
         actions.addView(app.favoriteButton(social.saved(viewer, entry),
                 () -> { social.bookmark(viewer, entry); refresh.run(); }), app.dp(48), app.dp(48));
-        card.addView(actions);
-        return card;
     }
 
     private String title(Entry entry) { return entry.note.title.isEmpty() ? "无标题笔记" : entry.note.title; }
@@ -440,10 +533,20 @@ final class SocialPages {
     private void noteDetail(Entry original, Runnable back) {
         Entry entry = social.entry(viewer, original.author.id, original.note.id);
         if (entry == null) { app.toast("这条笔记目前不可查看"); back.run(); return; }
-        LinearLayout body = app.openPage("笔记详情", "返回", back, null);
+        boolean own = viewer.equals(entry.author.id);
+        View edit = own ? app.action("编辑", ACCENT, WHITE, () -> app.editOwnNote(entry, () -> {
+            if (social.entry(viewer, viewer, entry.note.id) == null) back.run();
+            else noteDetail(entry, back);
+        })) : null;
+        LinearLayout body = app.openPage("笔记详情", "返回", back, edit);
         LinearLayout card = app.card();
         card.addView(app.text(title(entry), 24, INK, true));
-        card.addView(app.text(entry.author.name + " · " + entry.spot.name, 14, MUTED, false));
+        card.addView(app.text(entry.author.name + (own ? " · " + Note.LABELS[entry.note.visibilityIndex()] : ""),
+                14, MUTED, false));
+        card.addView(app.flatAction("在地图上看 · " + entry.spot.name, ACCENT, () -> {
+            app.showHome();
+            app.onSelect(entry.spot);
+        }));
         app.space(card, 12);
         if (!entry.note.body.isEmpty()) card.addView(app.text(entry.note.body, 16, INK, false));
         int index = 0;

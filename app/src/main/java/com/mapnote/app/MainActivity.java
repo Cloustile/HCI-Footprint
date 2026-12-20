@@ -104,7 +104,8 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private String viewer;
     private SharedPreferences settings;
     private FrameLayout root, home;
-    private LinearLayout preview, searchBar, controls, footprintBanner;
+    private LinearLayout searchBar, controls, footprintBanner;
+    private ScrollView preview;
     private PlaceMap map;
     private TextView mapMode;
     private String mapLabel = "示例地图 · 南京";
@@ -114,6 +115,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private Runnable avatarRefresh;
     private View avatarOrigin;
     private Runnable detailBack;
+    private Runnable editorBack;
     private String detailBackLabel;
     private VideoView previewVideo;
     private boolean importingAvatar;
@@ -238,7 +240,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
             }
         }
 
-        preview = column();
+        preview = new ScrollView(this);
         preview.setElevation(dp(4));
         home.addView(preview);
 
@@ -267,12 +269,18 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         recommendationPanel.setVisibility(View.GONE);
         home.addView(recommendationPanel);
         map.avoidControls(searchBar, controls, preview, mapMode, recommendationPanel);
+        footprintBanner.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (footprintPeer != null && (b != oldB || r != oldR)) fitFootprints();
+        });
         recommendationList = column();
         pad(recommendationList, 8, 6, 8, 6);
         recommendationPanel.addView(recommendationList, new ScrollView.LayoutParams(-1, -2));
 
         home.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            if (b - t != oldB - oldT || r - l != oldR - oldL) home.post(this::positionOverlays);
+            if (b - t != oldB - oldT || r - l != oldR - oldL) home.post(() -> {
+                positionOverlays();
+                if (footprintPeer != null) fitFootprints();
+            });
         });
         positionOverlays();
         home.requestFocus();
@@ -291,6 +299,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
 
     private void positionOverlays() {
         if (searchBar == null || recommendationPanel == null) return;
+        map.setSystemInsets(topInset, bottomInset);
         boolean compact = home.getHeight() > 0 && home.getHeight() - topInset - bottomInset < dp(460);
         controls.setOrientation(compact ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         int count = controls.getChildCount();
@@ -310,7 +319,14 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         int menuBottom = Math.round(Math.max(0, keyboardInset - bottomInset) / getResources().getDisplayMetrics().density);
         overlay(recommendationPanel, -1, -2, Gravity.TOP, 16, 70, 16, menuBottom);
         overlay(controls, -2, -2, Gravity.TOP | Gravity.END, 12, 72, 12, 0);
-        overlay(preview, -1, -2, Gravity.BOTTOM, 14, 0, compact || footprintPeer != null ? 14 : 66, 48);
+        // A landscape selection is centered on the map. Keep the card to its right.
+        boolean sideCard = home.getWidth() > home.getHeight() && width >= dp(440);
+        if (sideCard) {
+            int cardWidth = Math.min(dp(320), width / 2 - dp(36));
+            overlay(preview, cardWidth, -2, Gravity.BOTTOM | Gravity.END, 0, 130, 14, 12);
+        } else {
+            overlay(preview, -1, -2, Gravity.BOTTOM, 14, 0, compact || footprintPeer != null ? 14 : 66, 48);
+        }
         overlay(footprintBanner, -1, -2, Gravity.TOP, 14, 10, 14, 0);
         overlay(mapMode, -2, -2, Gravity.BOTTOM | Gravity.START, 14, 0, 14, 5);
     }
@@ -502,8 +518,15 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         });
     }
 
+    private void closePreview() {
+        selected = null;
+        renderPreview();
+        updateMap(false);
+    }
+
     private void renderPreview() {
         preview.removeAllViews();
+        preview.scrollTo(0, 0);
         preview.setVisibility(selected == null ? View.GONE : View.VISIBLE);
         if (selected == null) return;
         Spot spot = selected;
@@ -520,11 +543,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         }
         if (!spot.address.isEmpty()) labels.addView(text(spot.address, 13, MUTED, false));
         headings.addView(labels, weighted());
-        MapIcon close = icon(MapIcon.Symbol.CLOSE, "关闭地点介绍", PAPER, ACCENT, () -> {
-            selected = null;
-            renderPreview();
-            updateMap(false);
-        });
+        MapIcon close = icon(MapIcon.Symbol.CLOSE, "关闭地点介绍", PAPER, ACCENT, this::closePreview);
         headings.addView(close);
         panel.addView(headings);
         preview.addView(panel);
@@ -572,8 +591,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
 
     private String placeStatus(Place place) {
         if (place.visited()) {
-            return place.favoriteAt == 0 ? "去过 · " + formatTime(place.visitedAt)
-                    : "去过 · 收藏于 " + formatTime(place.favoriteAt);
+            return "打卡于 " + formatTime(place.visitedAt);
         }
         if (!place.favorite) return "";
         if (place.plannedAt != 0) return "想去时间 · " + formatTime(place.plannedAt);
@@ -840,6 +858,32 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         catch (RuntimeException error) { toast("设备上没有能打开此链接的应用。"); }
     }
 
+    void editOwnNote(SocialStore.Entry entry, Runnable back) {
+        if (!viewer.equals(entry.author.id)) return;
+        Place place = journal.get(entry.spot.id);
+        if (place == null) return;
+        for (Note note : place.notes) {
+            if (note.id.equals(entry.note.id)) {
+                editorBack = back;
+                editNote(place, note, null);
+                return;
+            }
+        }
+    }
+
+    private void finishEditor() {
+        noteId = null;
+        hideKeyboard();
+        if (editorBack == null) {
+            showPlace(detailId);
+            return;
+        }
+        Runnable back = editorBack;
+        editorBack = null;
+        detailId = null;
+        back.run();
+    }
+
     private void editNote(Place place, Note note, Note restored) {
         detailId = place.spot.id;
         noteId = note != null ? note.id : restored != null ? restored.id : UUID.randomUUID().toString();
@@ -847,7 +891,8 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         Note initial = restored != null ? restored : note;
         draft = initial == null ? new ArrayList<>() : new ArrayList<>(initial.media);
         noteSave = action("保存", ACCENT, WHITE, this::saveNote);
-        LinearLayout content = openPage(note == null ? "新笔记" : "编辑笔记", "地点", this::exitEditor, noteSave);
+        LinearLayout content = openPage(note == null ? "新笔记" : "编辑笔记",
+                editorBack == null ? "地点" : "笔记详情", this::exitEditor, noteSave);
         LinearLayout card = card();
         card.setFocusableInTouchMode(true);
         card.addView(text(place.spot.name, 14, ACCENT, true));
@@ -1026,9 +1071,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         notes.add(0, new Note(noteId, title, body, System.currentTimeMillis(), draft, selectedVisibility()));
         if (!store(place.details(place.rednote, notes))) return;
         for (Attachment item : original) if (!contains(draft, item.id)) journal.deleteMedia(item);
-        noteId = null;
-        hideKeyboard();
-        showPlace(place.spot.id);
+        finishEditor();
     }
 
     private boolean contains(List<Attachment> items, String id) {
@@ -1042,8 +1085,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         if (!store(place.details(place.rednote, notes))) return;
         for (Attachment item : note.media) journal.deleteMedia(item);
         discardNewMedia();
-        noteId = null;
-        showPlace(place.spot.id);
+        finishEditor();
     }
 
     private void discardNewMedia() {
@@ -1063,7 +1105,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
                 || !beforeBody.equals(bodyField.getText().toString().trim()) || original.size() != draft.size()
                 || !(stored == null ? "private" : stored.visibility).equals(selectedVisibility());
         for (Attachment item : draft) changed |= !contains(original, item.id);
-        Runnable close = () -> { discardNewMedia(); noteId = null; showPlace(id); };
+        Runnable close = () -> { discardNewMedia(); finishEditor(); };
         if (changed) confirm("放弃这次编辑？", "还没有保存的修改会丢失。", close);
         else close.run();
     }
@@ -1319,7 +1361,11 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         renderPreview();
         positionOverlays();
         updateMap(false);
-        map.fitPins();
+        footprintBanner.post(this::fitFootprints);
+    }
+
+    private void fitFootprints() {
+        if (footprintPeer != null) map.fitPins(footprintBanner.getBottom(), bottomInset);
     }
 
     private void closeFootprint() {
@@ -1389,6 +1435,17 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private void positionAt(Location location) {
         stopLocation();
         if (page != null || footprintPeer != null || isDestroyed()) return;
+        if (!map.online() && !DemoViewport.contains(location.getLatitude(), location.getLongitude())) {
+            new AlertDialog.Builder(this)
+                    .setTitle("当前位置不在南京示例地图内")
+                    .setMessage("已保留当前视角。你也可以回到南京查看示例地点。")
+                    .setNegativeButton("保留视角", null)
+                    .setPositiveButton("回到南京", (dialog, which) -> {
+                        closePreview();
+                        map.resetDemo();
+                    }).show();
+            return;
+        }
         selected = null;
         renderPreview();
         updateMap(false);
@@ -1469,13 +1526,17 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     }
 
     @Override public void onBackPressed() {
-        if (footprintPeer != null) closeFootprint();
+        if (footprintPeer != null) {
+            if (selected != null) closePreview();
+            else closeFootprint();
+        }
         else if (pageBack != null) pageBack.run();
         else if (searchField != null && (searchField.hasFocus() || recommendationPanel.getVisibility() == View.VISIBLE)) {
             hideKeyboard();
             home.requestFocus();
             dismissRecommendations();
         }
+        else if (selected != null) closePreview();
         else super.onBackPressed();
     }
 
