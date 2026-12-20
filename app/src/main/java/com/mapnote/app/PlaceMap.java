@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Point;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.Bundle;
@@ -13,7 +14,9 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 
 import com.amap.api.maps.AMap;
@@ -23,6 +26,7 @@ import com.amap.api.maps.MapsInitializer;
 import com.amap.api.maps.TextureMapView;
 import com.amap.api.maps.model.BitmapDescriptor;
 import com.amap.api.maps.model.BitmapDescriptorFactory;
+import com.amap.api.maps.model.CameraPosition;
 import com.amap.api.maps.model.LatLng;
 import com.amap.api.maps.model.MarkerOptions;
 import com.amap.api.services.core.LatLonPoint;
@@ -100,11 +104,23 @@ final class PlaceMap extends FrameLayout {
     private static final Pattern QUERY_SEPARATORS = Pattern.compile("[\\s\\p{Z}\\p{P}]+");
 
     static final List<Spot> EXAMPLES = Arrays.asList(
-            new Spot("demo-west", "颐和路", "南京 · 鼓楼区", 32.071, 118.763),
-            new Spot("demo-east", "南京博物院", "南京 · 玄武区", 32.043, 118.828),
-            new Spot("demo-lake", "玄武湖", "南京 · 玄武区", 32.083, 118.798),
-            new Spot("demo-central", "先锋书店", "南京 · 五台山", 32.050, 118.778),
-            new Spot("demo-south", "老门东", "南京 · 秦淮区", 32.014, 118.791));
+            new Spot("demo-west", "颐和路", "南京 · 鼓楼区", 32.071, 118.763, 4.6),
+            new Spot("demo-east", "南京博物院", "南京 · 玄武区", 32.043, 118.828, 4.9),
+            new Spot("demo-lake", "玄武湖", "南京 · 玄武区", 32.083, 118.798, 4.8),
+            new Spot("demo-central", "先锋书店", "南京 · 五台山", 32.050, 118.778, 4.7),
+            new Spot("demo-south", "老门东", "南京 · 秦淮区", 32.014, 118.791, 4.6));
+
+    // Keep the seed list stable: the social demo indexes EXAMPLES when creating accounts.
+    private static final List<Spot> DEMO_RATINGS = new ArrayList<>(EXAMPLES);
+    static {
+        DEMO_RATINGS.add(new Spot("demo-palace", "总统府", "南京 · 玄武区", 32.045, 118.797, 4.8));
+        DEMO_RATINGS.add(new Spot("demo-temple", "鸡鸣寺", "南京 · 玄武区", 32.063, 118.795, 4.7));
+        DEMO_RATINGS.add(new Spot("demo-garden", "瞻园", "南京 · 秦淮区", 32.021, 118.783, 4.7));
+        DEMO_RATINGS.add(new Spot("demo-park", "清凉山公园", "南京 · 鼓楼区", 32.052, 118.760, 4.5));
+        DEMO_RATINGS.add(new Spot("demo-art", "江苏省美术馆", "南京 · 玄武区", 32.044, 118.792, 4.6));
+        DEMO_RATINGS.add(new Spot("demo-library", "南京图书馆", "南京 · 玄武区", 32.042, 118.797, 4.6));
+        DEMO_RATINGS.sort(Comparator.comparingDouble((Spot spot) -> spot.rating).reversed());
+    }
 
     private final Listener listener;
     private final DemoMap demo;
@@ -116,10 +132,24 @@ final class PlaceMap extends FrameLayout {
     private boolean examples = true;
     private final Map<String, Pin> pins = new LinkedHashMap<>();
     private final List<BitmapDescriptor> markerIcons = new ArrayList<>();
+    private final float density = getResources().getDisplayMetrics().density;
+    private final MapRatings ratings = new MapRatings(density);
+    private final TextPaint measure = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private View[] controls = new View[0];
+    private Spot pressedRating;
+    private float downX, downY;
+    private final int touchSlop;
+    private final List<Spot> nearby = new ArrayList<>();
+    private final Runnable loadNearby = this::loadNearby;
+    private boolean moving, destroyed;
+    private int requestId;
+    private LatLng lastCenter;
+    private int lastRadius;
 
     PlaceMap(Context context, Listener listener) {
         super(context);
         this.listener = listener;
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         demo = new DemoMap(context);
         addView(demo, new LayoutParams(-1, -1));
     }
@@ -151,6 +181,11 @@ final class PlaceMap extends FrameLayout {
                 if (value instanceof Spot) listener.onSelect((Spot) value);
                 return true;
             });
+            amap.setOnCameraChangeListener(new AMap.OnCameraChangeListener() {
+                @Override public void onCameraChange(CameraPosition position) { cameraMoving(); }
+                @Override public void onCameraChangeFinish(CameraPosition position) { cameraIdle(); }
+            });
+            amap.setOnMapLoadedListener(this::cameraIdle);
             if (state == null) amap.moveCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(32.055, 118.794), 13));
             refreshMarkers();
             return true;
@@ -170,8 +205,10 @@ final class PlaceMap extends FrameLayout {
                 removeView(baidu.view());
                 baidu.destroy();
                 baidu = null;
+                moving = false;
+                removeCallbacks(loadNearby);
                 demo.setVisibility(VISIBLE);
-                demo.invalidate();
+                demo.redraw();
                 failure.accept(message);
             });
             addView(baidu.view(), new LayoutParams(-1, -1));
@@ -185,15 +222,169 @@ final class PlaceMap extends FrameLayout {
 
     boolean online() { return amap != null || baidu != null; }
 
+    void avoidControls(View... views) {
+        controls = views;
+        for (View view : views) {
+            view.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> invalidate());
+        }
+    }
+
+    void cameraMoving() {
+        moving = true;
+        removeCallbacks(loadNearby);
+        invalidate();
+    }
+
+    void cameraIdle() {
+        moving = false;
+        invalidate();
+        removeCallbacks(loadNearby);
+        if (online() && examples && !destroyed) postDelayed(loadNearby, 550);
+    }
+
+    private void loadNearby() {
+        if (destroyed || !examples || !online() || moving) return;
+        LatLng center;
+        float zoom;
+        if (baidu != null) {
+            com.baidu.mapapi.map.MapStatus status = baidu.camera();
+            if (status == null || status.target == null) return;
+            center = new LatLng(status.target.latitude, status.target.longitude);
+            zoom = status.zoom;
+        } else {
+            CameraPosition camera = amap.getCameraPosition();
+            if (camera == null || camera.target == null) return;
+            center = camera.target;
+            zoom = camera.zoom;
+        }
+        if (zoom < 11) return;
+        int radius = Math.max(150, Math.min(10000, (int) Math.round(3500 * Math.pow(2, 13 - zoom))));
+        if (lastCenter != null && radius >= lastRadius * 0.65 && radius <= lastRadius * 1.5) {
+            double dx = (center.longitude - lastCenter.longitude) * Math.cos(Math.toRadians(center.latitude));
+            double dy = center.latitude - lastCenter.latitude;
+            if (Math.hypot(dx, dy) * 111320 < radius * 0.35) return;
+        }
+        lastCenter = center;
+        lastRadius = radius;
+        int request = ++requestId;
+        Results result = (spots, error) -> {
+            if (destroyed || request != requestId || !online()) return;
+            if (error != null) {
+                lastCenter = null;
+                return;
+            }
+            nearby.clear();
+            for (Spot spot : spots) if (MapRatings.high(spot.rating)) nearby.add(spot);
+            nearby.sort(Comparator.comparingDouble((Spot spot) -> spot.rating).reversed());
+            invalidate();
+        };
+        if (baidu != null) baidu.searchNearby(center.latitude, center.longitude, radius, result);
+        else searchAmap("", "", center, radius, result);
+    }
+
+    private Point project(Spot spot) {
+        if (baidu != null) return baidu.project(spot);
+        if (amap != null) return amap.getProjection().toScreenLocation(new LatLng(spot.lat, spot.lng));
+        return new Point(Math.round(demo.x(spot.lng)), Math.round(demo.y(spot.lat)));
+    }
+
+    @Override protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+        float zoom = ratingZoom();
+        if (zoom < 11) {
+            ratings.clear();
+            return;
+        }
+        ratings.reset(getWidth(), getHeight(), zoom, controls);
+        for (Pin pin : pins.values()) reservePin(pin.spot, pin);
+        if (!online()) {
+            for (Spot spot : EXAMPLES) if (!pins.containsKey(spot.id)) reservePin(spot, null);
+        }
+        if (selected != null && !pins.containsKey(selected.id)) reservePin(selected, null);
+        if (location != null) {
+            Point p = project(location);
+            float r = 11 * density;
+            if (p != null) ratings.reserve(p.x - r, p.y - r, p.x + r, p.y + r);
+        }
+        for (Spot spot : online() ? nearby : DEMO_RATINGS) {
+            if (selected != null && selected.id.equals(spot.id)) continue;
+            Pin pin = pins.get(spot.id);
+            float lift = 0;
+            if (pin != null) lift = pin.photo != null ? 72 : 43;
+            else if (!online() && EXAMPLES.contains(spot)) lift = 40;
+            ratings.offer(spot, project(spot), lift * density);
+        }
+        ratings.draw(canvas);
+    }
+
+    private float ratingZoom() {
+        if (!examples || moving || destroyed || (online() && nearby.isEmpty())) return 0;
+        if (baidu != null) {
+            com.baidu.mapapi.map.MapStatus status = baidu.camera();
+            return status == null ? 0 : status.zoom;
+        }
+        if (amap != null) {
+            CameraPosition camera = amap.getCameraPosition();
+            return camera == null ? 0 : camera.zoom;
+        }
+        return 13 + (float) (Math.log(0.104 / demo.span) / Math.log(2));
+    }
+
+    private void reservePin(Spot spot, Pin pin) {
+        Point p = project(spot);
+        if (p == null) return;
+        float top = pin != null && pin.photo != null ? 46 : 14;
+        if (pin == null && online()) top = 46;
+        ratings.reserve(p.x - 22 * density, p.y - top * density, p.x + 22 * density, p.y + 14 * density);
+        if (pin != null && pin.hasStatus()) {
+            float left = p.x + labelLeft(pin, density);
+            float half = labelHalfHeight(pin, density);
+            ratings.reserve(left, p.y - half, left + labelWidth(measure, pin, density), p.y + half);
+        } else if (!online()) {
+            measure.setTextSize(12 * density);
+            float width = measure.measureText(spot.name) + 6 * density;
+            float left = Math.min(p.x + 8 * density, getWidth() - width - 5 * density);
+            ratings.reserve(left, p.y + 6 * density, left + width, p.y + 25 * density);
+        }
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            downX = event.getX();
+            downY = event.getY();
+            pressedRating = examples && !moving ? ratings.hit(downX, downY) : null;
+        }
+        if (event.getPointerCount() > 1 || action == MotionEvent.ACTION_CANCEL
+                || Math.hypot(event.getX() - downX, event.getY() - downY) > touchSlop) {
+            pressedRating = null;
+        }
+        if (action == MotionEvent.ACTION_UP && pressedRating != null
+                && event.getEventTime() - event.getDownTime() < ViewConfiguration.getLongPressTimeout()) {
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+            listener.onSelect(pressedRating);
+            pressedRating = null;
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
     void resume() {
         if (mapView != null) mapView.onResume();
         if (baidu != null) baidu.resume();
+        cameraIdle();
     }
     void pause() {
+        removeCallbacks(loadNearby);
         if (mapView != null) mapView.onPause();
         if (baidu != null) baidu.pause();
     }
     void destroy() {
+        destroyed = true;
+        removeCallbacks(loadNearby);
         if (mapView != null) mapView.onDestroy();
         if (baidu != null) baidu.destroy();
         for (BitmapDescriptor descriptor : markerIcons) descriptor.recycle();
@@ -208,9 +399,12 @@ final class PlaceMap extends FrameLayout {
         pins.clear();
         for (Pin pin : visiblePins) pins.put(pin.spot.id, pin);
         this.selected = selected;
-        this.examples = examples;
+        if (this.examples != examples) {
+            this.examples = examples;
+            cameraIdle();
+        }
         if (move && selected != null) demo.center(selected);
-        demo.invalidate();
+        demo.redraw();
         if (baidu != null) {
             baidu.refreshMarkers(pins, selected, location);
             if (move && selected != null) baidu.center(selected);
@@ -231,7 +425,7 @@ final class PlaceMap extends FrameLayout {
         }
         location = new Spot("current-location", "当前位置", "", point.latitude, point.longitude);
         demo.center(location);
-        demo.invalidate();
+        demo.redraw();
         if (baidu != null) {
             baidu.refreshMarkers(pins, selected, location);
             baidu.center(location);
@@ -258,7 +452,7 @@ final class PlaceMap extends FrameLayout {
         demo.centerLat = (minLat + maxLat) / 2;
         demo.centerLng = (minLng + maxLng) / 2;
         demo.span = Math.max(0.104, 1.45 * Math.max(maxLat - minLat, maxLng - minLng));
-        demo.invalidate();
+        demo.redraw();
         if (baidu != null) baidu.fit(pins.values());
         if (amap != null) post(() -> {
             if (amap != null && getWidth() > 0 && getHeight() > 0) {
@@ -476,7 +670,7 @@ final class PlaceMap extends FrameLayout {
         String terms = normalized(keyword);
         if (terms.isEmpty()) return new ArrayList<>();
         Map<String, Spot> candidates = new LinkedHashMap<>();
-        for (Spot spot : EXAMPLES) candidates.put(spot.id, spot);
+        for (Spot spot : DEMO_RATINGS) candidates.put(spot.id, spot);
         for (Pin pin : pins.values()) candidates.put(pin.spot.id, pin.spot);
         List<Spot> found = new ArrayList<>(candidates.values());
         found.removeIf(spot -> localRank(spot, terms) == 0);
@@ -514,12 +708,22 @@ final class PlaceMap extends FrameLayout {
             callback.complete(localMatches(keyword), null);
             return;
         }
+        searchAmap(keyword, city, null, 0, callback);
+    }
+
+    private void searchAmap(String keyword, String city, LatLng center, int radius, Results callback) {
         try {
-            PoiSearch.Query query = new PoiSearch.Query(keyword, "", city);
+            // Nearby dining and sightseeing POIs include ratings when the provider has reviews.
+            PoiSearch.Query query = new PoiSearch.Query(keyword, center == null ? "" : "050000|110000", city);
             query.setCityLimit(false);
-            query.setPageSize(12);
+            query.setPageSize(center == null ? 12 : 25);
             query.setPageNum(1);
+            if (center != null) query.setExtensions(PoiSearch.EXTENSIONS_ALL);
             PoiSearch search = new PoiSearch(getContext().getApplicationContext(), query);
+            if (center != null) {
+                search.setBound(new PoiSearch.SearchBound(new LatLonPoint(center.latitude, center.longitude),
+                        radius, false));
+            }
             search.setOnPoiSearchListener(new PoiSearch.OnPoiSearchListener() {
                 @Override public void onPoiItemSearched(com.amap.api.services.core.PoiItem item, int code) { }
 
@@ -528,8 +732,14 @@ final class PlaceMap extends FrameLayout {
                     if (code == 1000 && result != null && result.getPois() != null) {
                         for (com.amap.api.services.core.PoiItem item : result.getPois()) {
                             if (item.getLatLonPoint() == null) continue;
-                            found.add(new Spot("amap:" + item.getPoiId(), item.getTitle(), item.getSnippet(),
-                                    item.getLatLonPoint().getLatitude(), item.getLatLonPoint().getLongitude()));
+                            double rating = 0;
+                            if (item.getPoiExtension() != null) {
+                                String value = clean(item.getPoiExtension().getmRating());
+                                try { rating = Double.parseDouble(value); }
+                                catch (NumberFormatException ignored) { /* Unrated place. */ }
+                            }
+                            found.add(new Spot("amap:" + item.getPoiId(), clean(item.getTitle()), clean(item.getSnippet()),
+                                    item.getLatLonPoint().getLatitude(), item.getLatLonPoint().getLongitude(), rating));
                         }
                     }
                     callback.complete(found, code == 1000 ? null : "搜索失败（高德错误 " + code + "）。请检查网络和 Android Key。");
@@ -544,12 +754,23 @@ final class PlaceMap extends FrameLayout {
     private final class DemoMap extends View {
         private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final GestureDetector gestures;
-        private final float density = getResources().getDisplayMetrics().density;
+        private final ScaleGestureDetector scale;
         private double centerLat = 32.048, centerLng = 118.797, span = 0.104;
 
         DemoMap(Context context) {
             super(context);
-            setContentDescription("南京示意地图，点击地点或长按添加地点");
+            setContentDescription("南京示意地图，双指缩放，点击地点或示例评分，长按添加地点");
+            scale = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override public boolean onScale(ScaleGestureDetector detector) {
+                    double before = span;
+                    span = Math.max(0.004, Math.min(0.416, before / detector.getScaleFactor()));
+                    centerLng += (before - span) * (detector.getFocusX() / getWidth() - 0.5);
+                    centerLat += (before - span) * (0.5 - detector.getFocusY() / getHeight());
+                    redraw();
+                    return true;
+                }
+            });
+            scale.setQuickScaleEnabled(false);
             gestures = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
                 @Override public boolean onDown(MotionEvent event) { return true; }
 
@@ -587,15 +808,24 @@ final class PlaceMap extends FrameLayout {
                 }
 
                 @Override public boolean onScroll(MotionEvent first, MotionEvent last, float dx, float dy) {
+                    if (last.getPointerCount() > 1) return true;
                     centerLng += span * dx / getWidth();
                     centerLat -= span * dy / getHeight();
-                    invalidate();
+                    redraw();
                     return true;
                 }
             });
         }
 
-        @Override public boolean onTouchEvent(MotionEvent event) { return gestures.onTouchEvent(event); }
+        private void redraw() {
+            invalidate();
+            PlaceMap.this.invalidate();
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            scale.onTouchEvent(event);
+            return gestures.onTouchEvent(event);
+        }
         @Override public boolean performClick() { return super.performClick(); }
 
         void center(Spot spot) {

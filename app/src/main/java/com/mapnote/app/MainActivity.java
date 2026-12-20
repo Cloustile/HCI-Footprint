@@ -266,6 +266,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         recommendationPanel.setElevation(dp(8));
         recommendationPanel.setVisibility(View.GONE);
         home.addView(recommendationPanel);
+        map.avoidControls(searchBar, controls, preview, mapMode, recommendationPanel);
         recommendationList = column();
         pad(recommendationList, 8, 6, 8, 6);
         recommendationPanel.addView(recommendationList, new ScrollView.LayoutParams(-1, -2));
@@ -513,6 +514,10 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
         labels.addView(name);
+        if (footprintPeer == null && MapRatings.high(spot.rating)) {
+            String source = spot.id.startsWith("demo-") ? "示例评分" : "地点评分";
+            labels.addView(text(source + " " + MapRatings.format(spot.rating) + " / 5", 13, ACCENT, true));
+        }
         if (!spot.address.isEmpty()) labels.addView(text(spot.address, 13, MUTED, false));
         headings.addView(labels, weighted());
         MapIcon close = icon(MapIcon.Symbol.CLOSE, "关闭地点介绍", PAPER, ACCENT, () -> {
@@ -1210,6 +1215,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         LinearLayout help = openPage("使用帮助", "资料", back, null);
         helpSection(help, "收藏与打卡", "点五角星收藏，点地图图钉打卡。在个人资料的「收藏」中查看。");
         helpSection(help, "地图与搜索", "用键盘搜索键直接查看结果。长按地图可标记地点。点地图左下角的名称可切换地图服务。");
+        helpSection(help, "高分地点", "双指放大地图可查看更多评分，点圆形评分可查看地点。南京示例地图使用演示分数，在线地图显示地图服务提供的 4.5 分及以上地点。");
         helpSection(help, "地图加载失败", "检查网络后重试。若仍无法加载，请检查地图设置或联系管理员核对密钥、包名和签名。示例地图可离线使用。");
     }
 

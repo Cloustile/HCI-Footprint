@@ -26,13 +26,20 @@ final class JournalStore {
     static final class Spot {
         final String id, name, address;
         final double lat, lng;
+        // Provider ratings are a snapshot for the current map, not part of a saved journal.
+        final double rating;
 
         Spot(String id, String name, String address, double lat, double lng) {
+            this(id, name, address, lat, lng, 0);
+        }
+
+        Spot(String id, String name, String address, double lat, double lng, double rating) {
             this.id = id;
             this.name = name;
             this.address = address;
             this.lat = lat;
             this.lng = lng;
+            this.rating = rating;
         }
 
         JSONObject json() throws JSONException {

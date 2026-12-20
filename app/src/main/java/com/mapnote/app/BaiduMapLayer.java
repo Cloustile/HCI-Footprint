@@ -2,6 +2,7 @@ package com.mapnote.app;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Point;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -99,9 +100,20 @@ final class BaiduMapLayer {
             LatLng target = state == null ? new LatLng(32.055, 118.794)
                     : new LatLng(state.getDouble("latitude", 32.055), state.getDouble("longitude", 118.794));
             map.setMapStatus(MapStatusUpdateFactory.newLatLngZoom(target, state == null ? 13 : state.getFloat("zoom", 13)));
+            map.setOnMapStatusChangeListener(new BaiduMap.OnMapStatusChangeListener() {
+                @Override public void onMapStatusChangeStart(MapStatus status) { owner.cameraMoving(); }
+                @Override public void onMapStatusChangeStart(MapStatus status, int reason) { owner.cameraMoving(); }
+                @Override public void onMapStatusChange(MapStatus status) { }
+                @Override public void onMapStatusChangeFinish(MapStatus status) {
+                    if (!closed) owner.cameraIdle();
+                }
+            });
             map.setOnMapLoadedCallback(() -> {
                 loaded = true;
-                if (!closed) ready.run();
+                if (!closed) {
+                    ready.run();
+                    owner.cameraIdle();
+                }
             });
             handler.postDelayed(() -> {
                 if (!loaded && !closed && view.isShown()) {
@@ -115,6 +127,8 @@ final class BaiduMapLayer {
     }
 
     TextureMapView view() { return view; }
+    MapStatus camera() { return loaded ? map.getMapStatus() : null; }
+    Point project(Spot spot) { return map.getProjection().toScreenLocation(point(spot)); }
     void resume() { view.onResume(); }
     void pause() { view.onPause(); }
 
@@ -181,6 +195,19 @@ final class BaiduMapLayer {
     }
 
     void search(String keyword, String city, PlaceMap.Results callback) {
+        PoiNearbySearchOption nearby = city.isEmpty()
+                ? new PoiNearbySearchOption().location(map.getMapStatus().target)
+                        .radius(50_000).keyword(keyword).pageCapacity(12) : null;
+        search(keyword, city, nearby, callback);
+    }
+
+    void searchNearby(double lat, double lng, int radius, PlaceMap.Results callback) {
+        PoiNearbySearchOption nearby = new PoiNearbySearchOption().location(new LatLng(lat, lng))
+                .radius(radius).keyword("美食$旅游景点").scope(2).pageCapacity(20);
+        search("", "", nearby, callback);
+    }
+
+    private void search(String keyword, String city, PoiNearbySearchOption nearby, PlaceMap.Results callback) {
         PoiSearch search = PoiSearch.newInstance();
         Runnable cancel = search::destroy;
         Runnable timeout = trackSearch(cancel, () -> callback.complete(new ArrayList<>(), SEARCH_ERROR));
@@ -190,7 +217,8 @@ final class BaiduMapLayer {
                     if (!finishSearch(cancel, timeout)) return;
                     List<Spot> spots = new ArrayList<>();
                     if (result != null && result.getAllPoi() != null) for (PoiInfo item : result.getAllPoi()) {
-                        Spot spot = spot(item.uid, item.name, item.address, item.location);
+                        double rating = item.poiDetailInfo == null ? 0 : item.poiDetailInfo.getOverallRating();
+                        Spot spot = spot(item.uid, item.name, item.address, item.location, rating);
                         if (spot != null) spots.add(spot);
                     }
                     callback.complete(spots, searchError(result));
@@ -199,9 +227,8 @@ final class BaiduMapLayer {
                 @Override public void onGetPoiDetailResult(PoiDetailSearchResult result) { }
                 @Override public void onGetPoiIndoorResult(PoiIndoorResult result) { }
             });
-            boolean started = city.isEmpty()
-                    ? search.searchNearby(new PoiNearbySearchOption().location(map.getMapStatus().target)
-                            .radius(50_000).keyword(keyword).pageCapacity(12))
+            boolean started = nearby != null
+                    ? search.searchNearby(nearby)
                     : search.searchInCity(new PoiCitySearchOption().city(city)
                             .keyword(keyword).cityLimit(false).pageCapacity(12));
             if (!started && finishSearch(cancel, timeout)) callback.complete(new ArrayList<>(), SEARCH_ERROR);
@@ -275,7 +302,11 @@ final class BaiduMapLayer {
     private static String clean(String text) { return text == null ? "" : text.trim(); }
 
     private static Spot spot(String id, String name, String address, LatLng point) {
+        return spot(id, name, address, point, 0);
+    }
+
+    private static Spot spot(String id, String name, String address, LatLng point, double rating) {
         if (point == null || clean(id).isEmpty() || clean(name).isEmpty()) return null;
-        return new Spot("baidu:" + id, name.trim(), clean(address), point.latitude, point.longitude);
+        return new Spot("baidu:" + id, name.trim(), clean(address), point.latitude, point.longitude, rating);
     }
 }
