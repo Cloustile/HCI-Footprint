@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Footprint</string>
+    <string name="map_provider_unavailable">%1$s（待管理员配置）</string>
+</resources>
