@@ -1,6 +1,7 @@
 package com.mapnote.app;
 
 import android.graphics.Bitmap;
+import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.text.InputType;
@@ -43,11 +44,53 @@ final class SocialPages {
         profile(id, back, -1);
     }
 
+    boolean canOpenNote(Bundle source) {
+        String author = source.getString("id");
+        return social.hasUser(author) && social.entry(viewer, author, source.getString("note")) != null;
+    }
+
+    boolean restore(Bundle source, Runnable back) {
+        String id = source.getString("id");
+        Runnable ownProfile = () -> profile(viewer, app::showHome);
+        switch (source.getString("kind", "")) {
+            case "plaza":
+                plaza(source.getInt("tab"), source.getBoolean("visited"));
+                break;
+            case "profile":
+                if (!social.hasUser(id)) return false;
+                profile(id, back, source.getInt("collection", -1));
+                break;
+            case "note":
+                if (!canOpenNote(source)) return false;
+                noteDetail(id, source.getString("note"), source.getBundle("parent"));
+                break;
+            case "inbox": inbox(); break;
+            case "chat":
+                if (!social.hasUser(id) || (!social.friends(viewer, id) && social.latest(viewer, id) == 0)) {
+                    return false;
+                }
+                chat(id, back, source.getBundle("parent"), source.getString("draft", ""));
+                break;
+            case "directory": directory(back, source.getString("query", "")); break;
+            case "accounts": accounts(ownProfile); break;
+            case "credentials": credentials(source.getBoolean("register"), () -> accounts(ownProfile)); break;
+            case "friends": friendFootprints(app::showHome); break;
+            case "relations":
+                if (!social.hasUser(id)) return false;
+                relationshipList(id, source.getBoolean("followers"), app::showHome);
+                break;
+            case "editProfile": editProfile(social.user(viewer), app::showHome); break;
+            default: return false;
+        }
+        return true;
+    }
+
     void collections() {
         profile(viewer, app::showHome, 0);
     }
 
     private void profile(String id, Runnable back, int collection) {
+        Bundle previous = app.currentScreen();
         User profile = social.user(id);
         boolean own = id.equals(viewer);
         boolean admin = SocialStore.ADMIN.equals(id);
@@ -55,6 +98,17 @@ final class SocialPages {
         section.setTag(collection);
         Runnable refresh = () -> profile(id, back, (Integer) section.getTag());
         LinearLayout body = app.openPage(own ? "个人资料" : "用户主页", "返回", back, null);
+        Bundle profileState = app.remember("profile", id);
+        switch (previous.getString("kind", "")) {
+            case "plaza":
+            case "directory":
+            case "relations":
+                profileState.putBundle("parent", previous);
+                break;
+            case "profile":
+                profileState.putBundle("parent", previous.getBundle("parent"));
+                break;
+        }
         LinearLayout card = app.card();
         card.setBackground(app.shape(PALE, 18, BORDER));
         app.pad(card, 16, 18, 16, 14);
@@ -136,6 +190,7 @@ final class SocialPages {
     }
 
     private void profileContent(LinearLayout section, String id, Runnable back, int collection) {
+        app.remember("profile", id).putInt("collection", collection);
         section.removeAllViews();
         section.setTag(collection);
         Runnable refresh = () -> profile(id, back, collection);
@@ -182,6 +237,7 @@ final class SocialPages {
         List<User> accounts = followers ? social.followers(id) : social.following(id);
         String title = (followers ? "粉丝" : "关注") + " · " + accounts.size();
         LinearLayout body = app.openPage(title, "主页", () -> profile(id, back), null);
+        app.remember("relations", id).putBoolean("followers", followers);
         if (accounts.isEmpty()) {
             app.emptyState(body, followers ? "暂无粉丝" : "暂无关注");
             return;
@@ -195,6 +251,7 @@ final class SocialPages {
     private void friendFootprints(Runnable back) {
         Runnable reopen = () -> friendFootprints(back);
         LinearLayout body = app.openPage("好友足迹", "资料", () -> profile(viewer, back), null);
+        app.remember("friends", viewer);
         List<Match> friends = social.friendFootprints(viewer);
         if (friends.isEmpty()) {
             app.emptyState(body, "暂无好友");
@@ -256,11 +313,13 @@ final class SocialPages {
             social.updateProfile(viewer, updatedName, updatedBio, social.user(viewer).avatar, matching.isChecked());
             profile(viewer, back);
         });
+        app.remember("editProfile", viewer);
     }
 
     private void accounts(Runnable back) {
         Runnable reopen = () -> accounts(back);
         LinearLayout body = app.openPage("账号", "资料", back, null);
+        app.remember("accounts", viewer);
         LinearLayout actions = app.row();
         actions.addView(app.action("登录", ACCENT, WHITE, () -> credentials(false, reopen)), app.weighted());
         app.addGap(actions, 8);
@@ -304,42 +363,20 @@ final class SocialPages {
                 app.toast("无法验证账号，请重试。");
             }
         });
+        // Reopen the form without putting the password into saved instance state.
+        app.remember("credentials", null).putBoolean("register", register);
     }
 
     void plaza(int tab, boolean visited) {
-        plaza(tab, visited, new FeedPosition());
-    }
-
-    // Keep the first visible row stable even if a refreshed feed changes above it.
-    private static final class FeedPosition {
-        String noteId;
-        int offset, scrollY;
-
-        void bind(LinearLayout body) {
-            ScrollView scroll = (ScrollView) body.getParent();
-            scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
-                scrollY = y;
-                for (int i = 0; i < body.getChildCount(); i++) {
-                    View row = body.getChildAt(i);
-                    if (row.getTag() instanceof String && row.getBottom() > y) {
-                        noteId = (String) row.getTag();
-                        offset = y - row.getTop();
-                        return;
-                    }
-                }
-            });
-            if (scrollY > 0) scroll.post(() -> {
-                View row = body.findViewWithTag(noteId);
-                scroll.scrollTo(0, row == null ? scrollY : row.getTop() + offset);
-            });
-        }
-    }
-
-    private void plaza(int tab, boolean visited, FeedPosition position) {
-        Runnable resume = () -> plaza(tab, visited, position);
         LinearLayout filters = app.tabs(new String[]{"推荐", "关注", "找搭子"}, tab, target -> plaza(target, visited));
         LinearLayout body = app.openPage("广场", "地图", app::showHome,
-                app.icon(MapIcon.Symbol.SEARCH, "找用户", PAPER, ACCENT, () -> directory(resume)), filters);
+                app.icon(MapIcon.Symbol.SEARCH, "找用户", PAPER, ACCENT, () -> {
+                    Bundle source = app.currentScreen();
+                    directory(() -> app.restoreScreen(source));
+                }), filters);
+        Bundle route = app.remember("plaza", null);
+        route.putInt("tab", tab);
+        route.putBoolean("visited", visited);
         if (tab == 2) {
             matches(body, visited);
             return;
@@ -347,8 +384,20 @@ final class SocialPages {
         List<Entry> entries = social.entries(viewer, null);
         entries.removeIf(entry -> entry.author.id.equals(viewer) || (tab == 0
                 ? !"public".equals(entry.note.visibility) : !social.follows(viewer, entry.author.id)));
-        noteFeed(body, entries, tab == 0 ? "暂无公开笔记" : "暂无关注动态", resume, true);
-        position.bind(body);
+        noteFeed(body, entries, tab == 0 ? "暂无公开笔记" : "暂无关注动态",
+                () -> app.restoreScreen(route), true);
+        ScrollView scroll = (ScrollView) body.getParent();
+        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
+            route.putInt("scrollY", y);
+            for (int i = 0; i < body.getChildCount(); i++) {
+                View row = body.getChildAt(i);
+                if (row.getTag() instanceof String && row.getBottom() > y) {
+                    route.putString("anchor", (String) row.getTag());
+                    route.putInt("offset", y - row.getTop());
+                    return;
+                }
+            }
+        });
     }
 
     private void directory(Runnable back) {
@@ -356,7 +405,12 @@ final class SocialPages {
     }
 
     private void directory(Runnable back, String query) {
+        Bundle parent = app.currentScreen();
         LinearLayout body = app.openPage("找用户", "广场", back, null);
+        Bundle state = app.remember("directory", null);
+        if ("plaza".equals(parent.getString("kind")) || "friends".equals(parent.getString("kind"))) {
+            state.putBundle("parent", parent);
+        }
         List<User> users = social.users();
         users.removeIf(user -> user.id.equals(viewer));
         EditText field = app.input("搜索昵称", query, true);
@@ -366,6 +420,7 @@ final class SocialPages {
         body.addView(results);
         Runnable filter = () -> {
             results.removeAllViews();
+            state.putString("query", field.getText().toString());
             String keyword = field.getText().toString().trim().toLowerCase(Locale.ROOT);
             for (User user : users) {
                 if (user.name.toLowerCase(Locale.ROOT).contains(keyword)) {
@@ -471,7 +526,7 @@ final class SocialPages {
     private LinearLayout noteCard(Entry entry, Runnable refresh, boolean inlineActions) {
         LinearLayout card = app.card();
         app.pad(card, 9, 9, 9, 4);
-        Runnable openNote = () -> noteDetail(entry, refresh);
+        Runnable openNote = () -> noteDetail(entry.author.id, entry.note.id, app.currentScreen());
         app.clickableCard(card, openNote);
         app.addNoteCover(card, entry.note, 132);
         TextView heading = app.text(title(entry), 16, INK, true);
@@ -530,23 +585,25 @@ final class SocialPages {
 
     private String title(Entry entry) { return entry.note.title.isEmpty() ? "无标题笔记" : entry.note.title; }
 
-    private void noteDetail(Entry original, Runnable back) {
-        Entry entry = social.entry(viewer, original.author.id, original.note.id);
+    private void noteDetail(String author, String noteId, Bundle parent) {
+        Runnable back = () -> app.restoreScreen(parent);
+        Entry entry = social.entry(viewer, author, noteId);
         if (entry == null) { app.toast("这条笔记目前不可查看"); back.run(); return; }
         boolean own = viewer.equals(entry.author.id);
         View edit = own ? app.action("编辑", ACCENT, WHITE, () -> app.editOwnNote(entry, () -> {
             if (social.entry(viewer, viewer, entry.note.id) == null) back.run();
-            else noteDetail(entry, back);
+            else noteDetail(author, noteId, parent);
         })) : null;
         LinearLayout body = app.openPage("笔记详情", "返回", back, edit);
+        Bundle state = app.remember("note", author);
+        state.putString("note", noteId);
+        state.putBundle("parent", parent);
         LinearLayout card = app.card();
         card.addView(app.text(title(entry), 24, INK, true));
         card.addView(app.text(entry.author.name + (own ? " · " + Note.LABELS[entry.note.visibilityIndex()] : ""),
                 14, MUTED, false));
-        card.addView(app.flatAction("在地图上看 · " + entry.spot.name, ACCENT, () -> {
-            app.showHome();
-            app.onSelect(entry.spot);
-        }));
+        card.addView(app.flatAction("在地图上看 · " + entry.spot.name, ACCENT,
+                () -> app.viewNoteOnMap(entry.spot)));
         app.space(card, 12);
         if (!entry.note.body.isEmpty()) card.addView(app.text(entry.note.body, 16, INK, false));
         int index = 0;
@@ -579,6 +636,7 @@ final class SocialPages {
 
     void inbox() {
         LinearLayout body = app.openPage("消息", "地图", app::showHome, null);
+        app.remember("inbox", null);
         List<User> peers = social.users();
         peers.removeIf(user -> !social.friends(viewer, user.id) && social.latest(viewer, user.id) == 0);
         peers.sort(Comparator.comparingLong((User user) -> social.latest(viewer, user.id)).reversed());
@@ -641,8 +699,14 @@ final class SocialPages {
     }
 
     private void chat(String peer, Runnable back) {
+        chat(peer, back, app.currentScreen(), "");
+    }
+
+    private void chat(String peer, Runnable back, Bundle parent, String draft) {
         social.markRead(viewer, peer);
         LinearLayout body = app.openPage(social.user(peer).name, "返回", back, null);
+        Bundle state = app.remember("chat", peer);
+        state.putBundle("parent", parent);
         List<Message> messages = social.messages(viewer, peer);
         for (Message message : messages) {
             boolean own = message.sender.equals(viewer);
@@ -667,7 +731,13 @@ final class SocialPages {
         LinearLayout composer = app.row();
         composer.setBackgroundColor(WHITE);
         app.pad(composer, 14, 6, 14, 8);
-        EditText field = app.input("输入消息", "", true);
+        EditText field = app.input("输入消息", draft, true);
+        state.putString("draft", draft);
+        field.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { state.putString("draft", s.toString()); }
+        });
         composer.addView(field, app.weighted());
         app.addGap(composer, 8);
         composer.addView(app.icon(MapIcon.Symbol.SEND, "发送", PALE, ACCENT, () -> {
@@ -675,7 +745,7 @@ final class SocialPages {
             if (message.isEmpty()) { field.setError("请输入消息"); return; }
             if (message.length() > 1000) { field.setError("消息最多 1000 个字符"); return; }
             social.send(viewer, peer, message);
-            chat(peer, back);
+            chat(peer, back, parent, "");
         }));
         ScrollView scroll = (ScrollView) body.getParent();
         LinearLayout screen = (LinearLayout) scroll.getParent();

@@ -400,6 +400,18 @@ final class PlaceMap extends FrameLayout {
     void save(Bundle state) {
         if (mapView != null) mapView.onSaveInstanceState(state);
         if (baidu != null) baidu.save(state);
+        if (!online()) {
+            state.putDouble("demoLat", demo.centerLat);
+            state.putDouble("demoLng", demo.centerLng);
+            state.putDouble("demoSpan", demo.span);
+        }
+    }
+
+    void restoreDemo(Bundle state) {
+        demo.centerLat = state.getDouble("demoLat", DemoViewport.LAT);
+        demo.centerLng = state.getDouble("demoLng", DemoViewport.LNG);
+        demo.span = state.getDouble("demoSpan", DemoViewport.SPAN);
+        demo.redraw();
     }
 
     void update(List<Pin> visiblePins, Spot selected, boolean move, boolean examples) {

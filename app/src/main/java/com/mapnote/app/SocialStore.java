@@ -113,6 +113,10 @@ final class SocialStore {
 
     User user(String id) { return new User(id, group("users", id)); }
 
+    boolean hasUser(String id) {
+        return id != null && object(state, "users").has(id);
+    }
+
     List<User> users() {
         List<User> result = new ArrayList<>();
         object(state, "users").keys().forEachRemaining(id -> {
