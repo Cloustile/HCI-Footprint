@@ -3,6 +3,7 @@ plugins {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("com.amap.api:3dmap-location-search:11.3.100_loc11.3.000_sea9.8.1")
     implementation("com.baidu.lbsyun:BaiduMapSDK_Map:9.0.4")
     implementation("com.baidu.lbsyun:BaiduMapSDK_Search:9.0.4")

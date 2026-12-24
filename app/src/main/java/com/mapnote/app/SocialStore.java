@@ -65,11 +65,12 @@ final class SocialStore {
 
     static final class Match {
         final User user;
-        final int percent;
+        final int percent, shared;
 
-        Match(User user, int percent) {
+        Match(User user, Set<String> first, Set<String> second) {
             this.user = user;
-            this.percent = percent;
+            shared = commonCount(first, second);
+            percent = overlapPercent(shared, first.size() + second.size() - shared);
         }
     }
 
@@ -111,6 +112,10 @@ final class SocialStore {
     void switchTo(String account) { prefs.edit().putString("active", account).apply(); }
 
     User user(String id) { return new User(id, group("users", id)); }
+
+    boolean hasUser(String id) {
+        return id != null && object(state, "users").has(id);
+    }
 
     List<User> users() {
         List<User> result = new ArrayList<>();
@@ -250,12 +255,18 @@ final class SocialStore {
     }
 
     static int overlap(Set<String> first, Set<String> second) {
-        Set<String> union = new HashSet<>(first);
-        union.addAll(second);
-        if (union.isEmpty()) return -1;
-        Set<String> shared = new HashSet<>(first);
-        shared.retainAll(second);
-        return Math.round(100f * shared.size() / union.size());
+        int shared = commonCount(first, second);
+        return overlapPercent(shared, first.size() + second.size() - shared);
+    }
+
+    private static int commonCount(Set<String> first, Set<String> second) {
+        int shared = 0;
+        for (String id : first) if (second.contains(id)) shared++;
+        return shared;
+    }
+
+    private static int overlapPercent(int shared, int total) {
+        return total == 0 ? -1 : Math.round(100f * shared / total);
     }
 
     List<Match> friendFootprints(String viewer) {
@@ -263,7 +274,7 @@ final class SocialStore {
         List<Match> result = new ArrayList<>();
         for (User friend : users()) {
             if (friends(viewer, friend.id)) {
-                result.add(new Match(friend, overlap(mine, locations(friend.id, true).keySet())));
+                result.add(new Match(friend, mine, locations(friend.id, true).keySet()));
             }
         }
         result.sort(Comparator.comparingInt((Match match) -> match.percent).reversed());
@@ -276,8 +287,8 @@ final class SocialStore {
         Set<String> mine = locations(viewer, visited).keySet();
         for (User candidate : users()) {
             if (candidate.id.equals(viewer) || !candidate.matching) continue;
-            int percent = overlap(mine, locations(candidate.id, visited).keySet());
-            if (percent > 0) result.add(new Match(candidate, percent));
+            Match match = new Match(candidate, mine, locations(candidate.id, visited).keySet());
+            if (match.percent > 0) result.add(match);
         }
         result.sort(Comparator.comparingInt((Match match) -> match.percent).reversed()
                 .thenComparing(match -> match.user.name));

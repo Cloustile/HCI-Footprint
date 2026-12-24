@@ -104,7 +104,8 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private String viewer;
     private SharedPreferences settings;
     private FrameLayout root, home;
-    private LinearLayout preview, searchBar, controls, footprintBanner;
+    private LinearLayout searchBar, controls, footprintBanner;
+    private ScrollView preview;
     private PlaceMap map;
     private TextView mapMode;
     private String mapLabel = "示例地图 · 南京";
@@ -114,6 +115,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private Runnable avatarRefresh;
     private View avatarOrigin;
     private Runnable detailBack;
+    private Runnable editorBack;
     private String detailBackLabel;
     private VideoView previewVideo;
     private boolean importingAvatar;
@@ -125,6 +127,9 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private LinearLayout mediaList;
     private View page;
     private Runnable pageBack;
+    private Bundle pageState = new Bundle();
+    private Bundle mapOrigin, editorOrigin, placeOrigin;
+    private ScrollView pageScroll;
     private String footprintPeer;
     private boolean compareFootprints, showPhotos;
     private int topInset, bottomInset, leftInset, rightInset, keyboardInset;
@@ -188,7 +193,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         Bundle accountState = state != null && viewer.equals(state.getString("viewer")) ? state : null;
         createHome(accountState);
         if (accountState != null) restorePage(accountState);
-        if (SocialStore.ADMIN.equals(viewer)) socialPages.profile(viewer, this::showHome);
+        if (SocialStore.ADMIN.equals(viewer) && page == null) socialPages.profile(viewer, this::showHome);
     }
 
     private void createHome(Bundle state) {
@@ -228,6 +233,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         activeMapProvider = provider;
         Bundle camera = state != null && provider.equals(state.getString("mapProvider", "amap"))
                 ? state.getBundle("map") : null;
+        if ("demo".equals(provider) && camera != null) map.restoreDemo(camera);
         if ("amap".equals(provider)) {
             if (map.enableOnline(settings.getString("amapKey", ""), camera)) setMapLabel("高德地图");
             else showOfflineMap("高德地图无法加载，请检查地图设置后重试。");
@@ -238,7 +244,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
             }
         }
 
-        preview = column();
+        preview = new ScrollView(this);
         preview.setElevation(dp(4));
         home.addView(preview);
 
@@ -267,12 +273,18 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         recommendationPanel.setVisibility(View.GONE);
         home.addView(recommendationPanel);
         map.avoidControls(searchBar, controls, preview, mapMode, recommendationPanel);
+        footprintBanner.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (footprintPeer != null && (b != oldB || r != oldR)) fitFootprints();
+        });
         recommendationList = column();
         pad(recommendationList, 8, 6, 8, 6);
         recommendationPanel.addView(recommendationList, new ScrollView.LayoutParams(-1, -2));
 
         home.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-            if (b - t != oldB - oldT || r - l != oldR - oldL) home.post(this::positionOverlays);
+            if (b - t != oldB - oldT || r - l != oldR - oldL) home.post(() -> {
+                positionOverlays();
+                if (footprintPeer != null) fitFootprints();
+            });
         });
         positionOverlays();
         home.requestFocus();
@@ -291,6 +303,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
 
     private void positionOverlays() {
         if (searchBar == null || recommendationPanel == null) return;
+        map.setSystemInsets(topInset, bottomInset);
         boolean compact = home.getHeight() > 0 && home.getHeight() - topInset - bottomInset < dp(460);
         controls.setOrientation(compact ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         int count = controls.getChildCount();
@@ -310,7 +323,14 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         int menuBottom = Math.round(Math.max(0, keyboardInset - bottomInset) / getResources().getDisplayMetrics().density);
         overlay(recommendationPanel, -1, -2, Gravity.TOP, 16, 70, 16, menuBottom);
         overlay(controls, -2, -2, Gravity.TOP | Gravity.END, 12, 72, 12, 0);
-        overlay(preview, -1, -2, Gravity.BOTTOM, 14, 0, compact || footprintPeer != null ? 14 : 66, 48);
+        // A landscape selection is centered on the map. Keep the card to its right.
+        boolean sideCard = home.getWidth() > home.getHeight() && width >= dp(440);
+        if (sideCard) {
+            int cardWidth = Math.min(dp(320), width / 2 - dp(36));
+            overlay(preview, cardWidth, -2, Gravity.BOTTOM | Gravity.END, 0, 130, 14, 12);
+        } else {
+            overlay(preview, -1, -2, Gravity.BOTTOM, 14, 0, compact || footprintPeer != null ? 14 : 66, 48);
+        }
         overlay(footprintBanner, -1, -2, Gravity.TOP, 14, 10, 14, 0);
         overlay(mapMode, -2, -2, Gravity.BOTTOM | Gravity.START, 14, 0, 14, 5);
     }
@@ -423,6 +443,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
 
     private void search(String query) {
         LinearLayout results = openPage("搜索结果", "地图", this::showHome, null);
+        remember("search", query);
         int request = searchGeneration;
         results.addView(text(query, 18, INK, true));
         LinearLayout loading = row();
@@ -496,14 +517,56 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         formPage("标记地点", "地图", this::showHome, name, "选中地点", () -> {
             String value = name.getText().toString().trim();
             if (value.isEmpty()) { name.setError("请输入地点名称"); return; }
-            showHome();
-            onSelect(new Spot("pin:" + UUID.randomUUID(), value,
-                    String.format(Locale.ROOT, "%.5f, %.5f", lat, lng), lat, lng));
+            selectCustomSpot(Spot.custom(value, lat, lng));
         });
+    }
+
+    private void selectCustomSpot(Spot spot) {
+        Place existing = journal.get(spot.id);
+        if (existing != null) {
+            selectOnMap(existing.spot);
+            toast("已选中已有地点");
+            return;
+        }
+        List<Spot> nearby = new ArrayList<>();
+        float[] distance = new float[1];
+        for (Place place : journal.places()) {
+            Spot candidate = place.spot;
+            if (!candidate.id.startsWith("pin:") || !spot.name.equals(candidate.name)) continue;
+            Location.distanceBetween(spot.lat, spot.lng, candidate.lat, candidate.lng, distance);
+            if (distance[0] <= 50) nearby.add(candidate);
+        }
+        if (nearby.isEmpty()) {
+            selectOnMap(spot);
+            return;
+        }
+        String[] options = new String[nearby.size() + 1];
+        for (int i = 0; i < nearby.size(); i++) options[i] = "选择已有地点  " + nearby.get(i).address;
+        options[nearby.size()] = "新建地点  " + spot.address;
+        new AlertDialog.Builder(this).setTitle("附近已有同名地点")
+                .setItems(options, (dialog, i) -> selectOnMap(i == nearby.size() ? spot : nearby.get(i)))
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void selectOnMap(Spot spot) {
+        showHome();
+        onSelect(spot);
+    }
+
+    void viewNoteOnMap(Spot spot) {
+        mapOrigin = currentScreen();
+        selectOnMap(spot);
+    }
+
+    private void closePreview() {
+        selected = null;
+        renderPreview();
+        updateMap(false);
     }
 
     private void renderPreview() {
         preview.removeAllViews();
+        preview.scrollTo(0, 0);
         preview.setVisibility(selected == null ? View.GONE : View.VISIBLE);
         if (selected == null) return;
         Spot spot = selected;
@@ -520,11 +583,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         }
         if (!spot.address.isEmpty()) labels.addView(text(spot.address, 13, MUTED, false));
         headings.addView(labels, weighted());
-        MapIcon close = icon(MapIcon.Symbol.CLOSE, "关闭地点介绍", PAPER, ACCENT, () -> {
-            selected = null;
-            renderPreview();
-            updateMap(false);
-        });
+        MapIcon close = icon(MapIcon.Symbol.CLOSE, "关闭地点介绍", PAPER, ACCENT, this::closePreview);
         headings.addView(close);
         panel.addView(headings);
         preview.addView(panel);
@@ -572,8 +631,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
 
     private String placeStatus(Place place) {
         if (place.visited()) {
-            return place.favoriteAt == 0 ? "去过 · " + formatTime(place.visitedAt)
-                    : "去过 · 收藏于 " + formatTime(place.favoriteAt);
+            return "打卡于 " + formatTime(place.visitedAt);
         }
         if (!place.favorite) return "";
         if (place.plannedAt != 0) return "想去时间 · " + formatTime(place.plannedAt);
@@ -622,6 +680,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
             }
             setPlaceStatus(place.status(place.favorite, place.favoriteAt, place.visitedAt, plan.getTimeInMillis()));
         });
+        remember("plan", place.spot.id).putBundle("parent", placeOrigin);
     }
 
     private void updateMap(boolean move) {
@@ -743,6 +802,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     }
 
     private void showPlace(String id, String backLabel, Runnable back) {
+        placeOrigin = currentScreen();
         detailBack = back;
         detailBackLabel = backLabel;
         showPlace(id);
@@ -755,6 +815,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         LinearLayout content = openPage("地点笔记", detailBackLabel == null ? "收藏" : detailBackLabel,
                 detailBack == null ? this::showFavorites : detailBack,
                 icon(MapIcon.Symbol.PLUS, "新笔记", PAPER, ACCENT, () -> editNote(place, null, null)));
+        remember("place", id).putBundle("parent", placeOrigin);
         LinearLayout header = card();
         header.addView(text(place.spot.name, 26, INK, true));
         if (!place.spot.address.isEmpty()) header.addView(text(place.spot.address, 14, MUTED, false));
@@ -780,6 +841,9 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         }));
         header.addView(links);
         if (!place.rednote.isEmpty()) header.addView(flatAction("编辑小红书链接", ACCENT, () -> editLink(place)));
+        for (String link : place.mergedLinks) {
+            header.addView(flatAction("查看合并前的小红书链接  " + link, ACCENT, () -> openLink(link)));
+        }
         content.addView(header);
         space(content, 15);
         content.addView(text("笔记  ·  " + place.notes.size(), 16, MUTED, true));
@@ -826,6 +890,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
                 showPlace(place.spot.id);
             }
         });
+        remember("link", place.spot.id).putBundle("parent", placeOrigin);
     }
 
     private boolean validRednoteHost(String host) {
@@ -840,6 +905,34 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         catch (RuntimeException error) { toast("设备上没有能打开此链接的应用。"); }
     }
 
+    void editOwnNote(SocialStore.Entry entry, Runnable back) {
+        if (!viewer.equals(entry.author.id)) return;
+        Place place = journal.get(entry.spot.id);
+        if (place == null) return;
+        for (Note note : place.notes) {
+            if (note.id.equals(entry.note.id)) {
+                editorBack = back;
+                editorOrigin = currentScreen();
+                editNote(place, note, null);
+                return;
+            }
+        }
+    }
+
+    private void finishEditor() {
+        noteId = null;
+        hideKeyboard();
+        if (editorBack == null) {
+            showPlace(detailId);
+            return;
+        }
+        Runnable back = editorBack;
+        editorBack = null;
+        editorOrigin = null;
+        detailId = null;
+        back.run();
+    }
+
     private void editNote(Place place, Note note, Note restored) {
         detailId = place.spot.id;
         noteId = note != null ? note.id : restored != null ? restored.id : UUID.randomUUID().toString();
@@ -847,7 +940,8 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         Note initial = restored != null ? restored : note;
         draft = initial == null ? new ArrayList<>() : new ArrayList<>(initial.media);
         noteSave = action("保存", ACCENT, WHITE, this::saveNote);
-        LinearLayout content = openPage(note == null ? "新笔记" : "编辑笔记", "地点", this::exitEditor, noteSave);
+        LinearLayout content = openPage(note == null ? "新笔记" : "编辑笔记",
+                editorBack == null ? "地点" : "笔记详情", this::exitEditor, noteSave);
         LinearLayout card = card();
         card.setFocusableInTouchMode(true);
         card.addView(text(place.spot.name, 14, ACCENT, true));
@@ -994,14 +1088,22 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private LinearLayout openMediaPage(String title) {
         View previous = page;
         Runnable previousBack = pageBack;
-        return openPage(title, "返回", () -> {
+        Bundle source = currentScreen();
+        ScrollView previousScroll = pageScroll;
+        LinearLayout content = openPage(title, "返回", () -> {
             stopPreviewVideo();
             root.removeView(page);
             page = previous;
             pageBack = previousBack;
+            pageScroll = previousScroll;
+            pageState = source;
             root.addView(page, new FrameLayout.LayoutParams(-1, -1));
             applyPageInsets();
         }, null);
+        // Return to the permission-checked parent instead of reopening a stale media file.
+        pageState = source;
+        pageScroll = null;
+        return content;
     }
 
     private void stopPreviewVideo() {
@@ -1026,9 +1128,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         notes.add(0, new Note(noteId, title, body, System.currentTimeMillis(), draft, selectedVisibility()));
         if (!store(place.details(place.rednote, notes))) return;
         for (Attachment item : original) if (!contains(draft, item.id)) journal.deleteMedia(item);
-        noteId = null;
-        hideKeyboard();
-        showPlace(place.spot.id);
+        finishEditor();
     }
 
     private boolean contains(List<Attachment> items, String id) {
@@ -1042,8 +1142,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         if (!store(place.details(place.rednote, notes))) return;
         for (Attachment item : note.media) journal.deleteMedia(item);
         discardNewMedia();
-        noteId = null;
-        showPlace(place.spot.id);
+        finishEditor();
     }
 
     private void discardNewMedia() {
@@ -1063,7 +1162,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
                 || !beforeBody.equals(bodyField.getText().toString().trim()) || original.size() != draft.size()
                 || !(stored == null ? "private" : stored.visibility).equals(selectedVisibility());
         for (Attachment item : draft) changed |= !contains(original, item.id);
-        Runnable close = () -> { discardNewMedia(); noteId = null; showPlace(id); };
+        Runnable close = () -> { discardNewMedia(); finishEditor(); };
         if (changed) confirm("放弃这次编辑？", "还没有保存的修改会丢失。", close);
         else close.run();
     }
@@ -1106,8 +1205,10 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     }
 
     void showSettings(Runnable back) {
+        Bundle parent = currentScreen();
         if (SocialStore.ADMIN.equals(viewer)) {
             showMapManagement(back);
+            remember("settings", viewer).putBundle("parent", parent);
             return;
         }
         LinearLayout form = column();
@@ -1162,6 +1263,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
             showHome();
             recreate();
         });
+        remember("settings", viewer).putBundle("parent", parent);
     }
 
     private void showMapManagement(Runnable back) {
@@ -1213,6 +1315,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
 
     void showHelp(Runnable back) {
         LinearLayout help = openPage("使用帮助", "资料", back, null);
+        remember("help", viewer);
         helpSection(help, "收藏与打卡", "点五角星收藏，点地图图钉打卡。在个人资料的「收藏」中查看。");
         helpSection(help, "地图与搜索", "用键盘搜索键直接查看结果。长按地图可标记地点。点地图左下角的名称可切换地图服务。");
         helpSection(help, "高分地点", "双指放大地图可查看更多评分，点圆形评分可查看地点。南京示例地图使用演示分数，在线地图显示地图服务提供的 4.5 分及以上地点。");
@@ -1291,8 +1394,11 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
             back.run();
             return;
         }
+        Bundle parent = footprintPeer == null ? currentScreen() : pageState.getBundle("parent");
         showHome();
         footprintPeer = peer;
+        remember("footprint", peer).putBoolean("compare", compare);
+        pageState.putBundle("parent", parent);
         compareFootprints = compare;
         pageBack = back;
         selected = null;
@@ -1319,7 +1425,11 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         renderPreview();
         positionOverlays();
         updateMap(false);
-        map.fitPins();
+        footprintBanner.post(this::fitFootprints);
+    }
+
+    private void fitFootprints() {
+        if (footprintPeer != null) map.fitPins(footprintBanner.getBottom(), bottomInset);
     }
 
     private void closeFootprint() {
@@ -1389,6 +1499,17 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private void positionAt(Location location) {
         stopLocation();
         if (page != null || footprintPeer != null || isDestroyed()) return;
+        if (!map.online() && !DemoViewport.contains(location.getLatitude(), location.getLongitude())) {
+            new AlertDialog.Builder(this)
+                    .setTitle("当前位置不在南京示例地图内")
+                    .setMessage("已保留当前视角。你也可以回到南京查看示例地点。")
+                    .setNegativeButton("保留视角", null)
+                    .setPositiveButton("回到南京", (dialog, which) -> {
+                        closePreview();
+                        map.resetDemo();
+                    }).show();
+            return;
+        }
         selected = null;
         renderPreview();
         updateMap(false);
@@ -1417,6 +1538,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         if (page != null) root.removeView(page);
         home.setVisibility(View.GONE);
         pageBack = onBack;
+        pageState = new Bundle();
         LinearLayout screen = column();
         screen.setBackgroundColor(PAPER);
         page = screen;
@@ -1437,6 +1559,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         if (filters != null) screen.addView(filters);
         divider(screen);
         ScrollView scroll = new ScrollView(this);
+        pageScroll = scroll;
         scroll.setClipToPadding(false);
         screen.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout contents = column();
@@ -1452,6 +1575,8 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     void showHome() {
         if (page != null) root.removeView(page);
         page = null;
+        pageScroll = null;
+        pageState = new Bundle();
         pageBack = null;
         detailId = null;
         if (footprintPeer != null) selected = null;
@@ -1469,12 +1594,21 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     }
 
     @Override public void onBackPressed() {
-        if (footprintPeer != null) closeFootprint();
+        if (footprintPeer != null) {
+            if (selected != null) closePreview();
+            else closeFootprint();
+        }
         else if (pageBack != null) pageBack.run();
         else if (searchField != null && (searchField.hasFocus() || recommendationPanel.getVisibility() == View.VISIBLE)) {
             hideKeyboard();
             home.requestFocus();
             dismissRecommendations();
+        }
+        else if (selected != null) closePreview();
+        else if (mapOrigin != null) {
+            Bundle source = mapOrigin;
+            mapOrigin = null;
+            restoreScreen(source);
         }
         else super.onBackPressed();
     }
@@ -1494,21 +1628,82 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         super.onDestroy();
     }
 
+    // Store only navigation parameters, never callbacks, views, or copies of other users' notes.
+    Bundle remember(String kind, String id) {
+        pageState.putString("kind", kind);
+        pageState.putString("id", id);
+        return pageState;
+    }
+
+    Bundle currentScreen() {
+        Bundle snapshot = new Bundle(pageState);
+        if (pageScroll != null) snapshot.putInt("scrollY", pageScroll.getScrollY());
+        return snapshot;
+    }
+
+    void restoreScreen(Bundle source) {
+        if (source == null) { showHome(); return; }
+        String kind = source.getString("kind", "home");
+        String id = source.getString("id");
+        Bundle parent = source.getBundle("parent");
+        Runnable back = () -> restoreScreen(parent);
+        switch (kind) {
+            case "home": showHome(); return;
+            case "search": search(id); break;
+            case "place":
+            case "plan":
+            case "link":
+                Place place = journal.get(id);
+                if (place == null) { back.run(); return; }
+                placeOrigin = parent;
+                detailBack = back;
+                detailBackLabel = isProfile(parent) ? "收藏" : "地图";
+                detailId = id;
+                if ("plan".equals(kind) && place.favorite && !place.visited()) choosePlan(place);
+                else if ("link".equals(kind)) editLink(place);
+                else showPlace(id);
+                break;
+            case "help": showHelp(() -> socialPages.profile(viewer, this::showHome)); break;
+            case "settings": showSettings(back); break;
+            case "footprint":
+                if (social.friends(viewer, id)) showFootprint(id, source.getBoolean("compare"), back);
+                else back.run();
+                return;
+            default:
+                if (!socialPages.restore(source, back)) { back.run(); return; }
+        }
+        pageState.putBundle("parent", parent);
+        if (pageScroll != null && source.containsKey("scrollY")) {
+            ScrollView scroll = pageScroll;
+            int y = source.getInt("scrollY");
+            scroll.post(() -> {
+                String anchor = source.getString("anchor");
+                View row = anchor == null ? null : scroll.findViewWithTag(anchor);
+                scroll.scrollTo(0, row == null ? y : row.getTop() + source.getInt("offset"));
+            });
+        }
+    }
+
+    private boolean isProfile(Bundle source) {
+        return source != null && "profile".equals(source.getString("kind"));
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         if (map == null) return;
         state.putString("viewer", viewer);
         Bundle camera = new Bundle();
         map.save(camera);
-        if (map.online()) {
-            state.putBundle("map", camera);
-            state.putString("mapProvider", activeMapProvider);
-        }
-        state.putBoolean("page", page != null);
+        state.putBundle("map", camera);
+        state.putString("mapProvider", activeMapProvider);
+        state.putBundle("screen", currentScreen());
+        state.putBundle("mapOrigin", mapOrigin);
+        state.putBundle("editorOrigin", editorOrigin);
+        if (noteId != null) state.putBundle("placeOrigin", placeOrigin);
         state.putString("detail", detailId);
         state.putString("query", searchField.getText().toString());
         try {
-            if (selected != null) state.putString("selection", selected.json().toString());
+            if (selected != null && footprintPeer == null) state.putString("selection", selected.json().toString());
             if (noteId != null) {
                 Note pending = new Note(noteId, titleField.getText().toString(), bodyField.getText().toString(), 0,
                         draft, selectedVisibility());
@@ -1520,19 +1715,39 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private void restorePage(Bundle state) {
         searchField.setText(state.getString("query", ""));
         try {
+            mapOrigin = state.getBundle("mapOrigin");
+            if (mapOrigin != null && !socialPages.canOpenNote(mapOrigin)) {
+                Bundle parent = mapOrigin.getBundle("parent");
+                mapOrigin = null;
+                restoreScreen(parent);
+                return;
+            }
             String spot = state.getString("selection");
             if (spot != null) { selected = Spot.read(new JSONObject(spot)); renderPreview(); updateMap(false); }
+            String pending = state.getString("draft");
+            if (pending == null) {
+                restoreScreen(state.getBundle("screen"));
+                return;
+            }
             Place place = journal.get(state.getString("detail"));
-            if (place != null) {
-                String pending = state.getString("draft");
-                if (pending == null) { showPlace(place.spot.id); return; }
-                Note restored = Note.read(new JSONObject(pending));
-                Note stored = null;
-                for (Note note : place.notes) {
-                    if (note.id.equals(restored.id)) stored = note;
+            if (place == null) { showHome(); return; }
+            Note restored = Note.read(new JSONObject(pending));
+            Note stored = null;
+            for (Note note : place.notes) if (note.id.equals(restored.id)) stored = note;
+            Bundle origin = state.getBundle("editorOrigin");
+            if (origin != null) {
+                if (stored == null || !viewer.equals(origin.getString("id"))) {
+                    restoreScreen(origin.getBundle("parent"));
+                    return;
                 }
-                editNote(place, stored, restored);
-            } else if (state.getBoolean("page")) showFavorites();
+                editorOrigin = origin;
+                editorBack = () -> restoreScreen(origin);
+            } else {
+                placeOrigin = state.getBundle("placeOrigin");
+                detailBack = () -> restoreScreen(placeOrigin);
+                detailBackLabel = isProfile(placeOrigin) ? "收藏" : "地图";
+            }
+            editNote(place, stored, restored);
         } catch (JSONException error) { android.util.Log.w("MapNote", "Could not restore screen state", error); }
     }
 
