@@ -333,7 +333,7 @@ final class SocialPages {
             return;
         }
         List<Match> matches = social.matches(viewer, visited);
-        if (matches.isEmpty()) app.emptyState(body, "暂无匹配");
+        if (matches.isEmpty()) app.emptyState(body, "暂无匹配的互关好友");
         for (Match match : matches) userCard(body, match.user, "重合度 " + match.percent + "%",
                 () -> profile(match.user.id, () -> plaza(2, visited)));
     }

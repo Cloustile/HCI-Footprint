@@ -275,7 +275,7 @@ final class SocialStore {
         if (!user(viewer).matching) return result;
         Set<String> mine = locations(viewer, visited).keySet();
         for (User candidate : users()) {
-            if (candidate.id.equals(viewer) || !candidate.matching) continue;
+            if (!candidate.matching || !friends(viewer, candidate.id)) continue;
             int percent = overlap(mine, locations(candidate.id, visited).keySet());
             if (percent > 0) result.add(new Match(candidate, percent));
         }
