@@ -10,6 +10,7 @@ import android.os.Looper;
 import com.baidu.mapapi.CoordType;
 import com.baidu.mapapi.RequestAuthResultListener;
 import com.baidu.mapapi.SDKInitializer;
+import com.baidu.mapapi.animation.ScaleAnimation;
 import com.baidu.mapapi.map.BaiduMap;
 import com.baidu.mapapi.map.BitmapDescriptor;
 import com.baidu.mapapi.map.BitmapDescriptorFactory;
@@ -17,6 +18,7 @@ import com.baidu.mapapi.map.LogoPosition;
 import com.baidu.mapapi.map.MapPoi;
 import com.baidu.mapapi.map.MapStatus;
 import com.baidu.mapapi.map.MapStatusUpdateFactory;
+import com.baidu.mapapi.map.Marker;
 import com.baidu.mapapi.map.MarkerOptions;
 import com.baidu.mapapi.map.TextureMapView;
 import com.baidu.mapapi.model.LatLng;
@@ -37,6 +39,7 @@ import com.baidu.mapapi.search.sug.SuggestionSearchOption;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +54,7 @@ final class BaiduMapLayer {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<BitmapDescriptor> markerIcons = new ArrayList<>();
+    private final Map<String, Marker> markers = new HashMap<>();
     private final Set<Runnable> cancelSearches = new LinkedHashSet<>();
     private final PlaceMap owner;
     private final RequestAuthResultListener authListener;
@@ -149,29 +153,51 @@ final class BaiduMapLayer {
         recycleIcons();
     }
 
-    void refreshMarkers(Map<String, PlaceMap.Pin> pins, Spot selected, Spot location) {
+    void refreshMarkers(Map<String, PlaceMap.Pin> pins, Spot selected, Spot location, boolean pop) {
         map.clear();
         recycleIcons();
         for (PlaceMap.Pin pin : pins.values()) {
             if (selected == null || !pin.spot.id.equals(selected.id)) addMarker(pin.spot, pin, false, false);
         }
-        if (selected != null) addMarker(selected, pins.get(selected.id), true, false);
+        if (selected != null) {
+            Marker marker = addMarker(selected, pins.get(selected.id), true, false);
+            if (pop && marker != null && MapPop.enabled()) {
+                ScaleAnimation animation = new ScaleAnimation(MapPop.PEAK, 1);
+                animation.setDuration(MapPop.DURATION_MS);
+                animation.setInterpolator(MapPop::rebound);
+                marker.setAnimation(animation);
+                marker.startAnimation();
+            }
+        }
         if (location != null) addMarker(location, null, false, true);
     }
 
-    private void addMarker(Spot spot, PlaceMap.Pin pin, boolean active, boolean location) {
+    private Marker addMarker(Spot spot, PlaceMap.Pin pin, boolean active, boolean location) {
         PlaceMap.Pin style = pin == null && !location ? new PlaceMap.Pin(spot, null) : pin;
         Bitmap bitmap = owner.pinBitmap(style, location);
         BitmapDescriptor icon = BitmapDescriptorFactory.fromBitmap(bitmap);
         markerIcons.add(icon);
         Bundle info = new Bundle();
         info.putString("id", spot.id);
-        map.addOverlay(new MarkerOptions().position(point(spot)).extraInfo(info).icon(icon)
+        Marker marker = (Marker) map.addOverlay(new MarkerOptions().position(point(spot)).extraInfo(info).icon(icon)
                 .anchor(owner.markerAnchorX(bitmap), PlaceMap.MARKER_ANCHOR_Y)
                 .zIndex(active ? 2 : 1).clickable(!location));
+        if (!location && marker != null) markers.put(spot.id, marker);
+        return marker;
+    }
+
+    void animateArrival(String id, int delay) {
+        Marker marker = markers.get(id);
+        if (marker == null) return;
+        ScaleAnimation animation = new ScaleAnimation(MapPop.ARRIVAL_START, 1);
+        animation.setDuration(MapPop.ARRIVAL_MS + delay);
+        animation.setInterpolator(t -> MapPop.arrival(t, delay));
+        marker.setAnimation(animation);
+        marker.startAnimation();
     }
 
     private void recycleIcons() {
+        markers.clear();
         for (BitmapDescriptor icon : markerIcons) icon.recycle();
         markerIcons.clear();
     }
