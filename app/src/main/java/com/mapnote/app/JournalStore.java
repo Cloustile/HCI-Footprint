@@ -17,6 +17,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,12 +46,22 @@ final class JournalStore {
             this.rating = rating;
         }
 
+        // Keep the same coordinate precision as the displayed pin address.
+        static Spot custom(String name, double lat, double lng) {
+            String address = String.format(Locale.ROOT, "%.5f, %.5f", lat, lng);
+            String label = name.trim();
+            return new Spot("pin:" + address + ":" + label, label, address, lat, lng);
+        }
+
         JSONObject json() throws JSONException {
             return new JSONObject().put("id", id).put("name", name).put("address", address)
                     .put("lat", lat).put("lng", lng);
         }
 
         static Spot read(JSONObject value) throws JSONException {
+            if (value.getString("id").startsWith("pin:")) {
+                return custom(value.getString("name"), value.getDouble("lat"), value.getDouble("lng"));
+            }
             return new Spot(value.getString("id"), value.getString("name"),
                     value.optString("address"), value.getDouble("lat"), value.getDouble("lng"));
         }
@@ -112,14 +126,21 @@ final class JournalStore {
     static final class Place {
         final Spot spot;
         final String rednote;
+        final List<String> mergedLinks;
         final List<Note> notes;
         final boolean favorite;
         final long favoriteAt, visitedAt, plannedAt;
 
         Place(Spot spot, String rednote, List<Note> notes, boolean favorite, long favoriteAt,
               long visitedAt, long plannedAt) {
+            this(spot, rednote, notes, favorite, favoriteAt, visitedAt, plannedAt, Collections.emptyList());
+        }
+
+        private Place(Spot spot, String rednote, List<Note> notes, boolean favorite, long favoriteAt,
+                      long visitedAt, long plannedAt, List<String> mergedLinks) {
             this.spot = spot;
             this.rednote = rednote;
+            this.mergedLinks = mergedLinks;
             this.notes = new ArrayList<>(notes);
             this.favorite = favorite;
             this.favoriteAt = favoriteAt;
@@ -132,11 +153,33 @@ final class JournalStore {
         }
 
         Place details(String rednote, List<Note> notes) {
-            return new Place(spot, rednote, notes, favorite, favoriteAt, visitedAt, plannedAt);
+            return new Place(spot, rednote, notes, favorite, favoriteAt, visitedAt, plannedAt, mergedLinks);
         }
 
         Place status(boolean favorite, long favoriteAt, long visitedAt, long plannedAt) {
-            return new Place(spot, rednote, notes, favorite, favoriteAt, visitedAt, plannedAt);
+            return new Place(spot, rednote, notes, favorite, favoriteAt, visitedAt, plannedAt, mergedLinks);
+        }
+
+        // Older releases assigned a new UUID on every drop. Only merge on load.
+        Place mergeDuplicate(Place other) {
+            Map<String, Note> byId = new LinkedHashMap<>();
+            for (Note note : notes) byId.put(note.id, note);
+            for (Note note : other.notes) {
+                Note old = byId.get(note.id);
+                if (old == null || note.updatedAt > old.updatedAt) byId.put(note.id, note);
+            }
+            List<Note> combined = new ArrayList<>(byId.values());
+            combined.sort(Comparator.comparingLong((Note n) -> n.updatedAt).reversed());
+            String primary = rednote.isEmpty() ? other.rednote : rednote;
+            LinkedHashSet<String> links = new LinkedHashSet<>(mergedLinks);
+            links.add(other.rednote);
+            links.addAll(other.mergedLinks);
+            links.remove("");
+            links.remove(primary);
+            long first = favoriteAt == 0 || other.favoriteAt == 0
+                    ? Math.max(favoriteAt, other.favoriteAt) : Math.min(favoriteAt, other.favoriteAt);
+            return new Place(spot, primary, combined, favorite || other.favorite, first,
+                    Math.max(visitedAt, other.visitedAt), Math.max(plannedAt, other.plannedAt), new ArrayList<>(links));
         }
 
         boolean visited() {
@@ -146,18 +189,23 @@ final class JournalStore {
         JSONObject json() throws JSONException {
             JSONArray entries = new JSONArray();
             for (Note note : notes) entries.put(note.json());
-            return new JSONObject().put("spot", spot.json()).put("rednote", rednote).put("notes", entries)
+            JSONObject data = new JSONObject().put("spot", spot.json()).put("rednote", rednote).put("notes", entries)
                     .put("favorite", favorite).put("favoriteAt", favoriteAt).put("visitedAt", visitedAt)
                     .put("plannedAt", plannedAt);
+            if (!mergedLinks.isEmpty()) data.put("mergedLinks", new JSONArray(mergedLinks));
+            return data;
         }
 
         static Place read(JSONObject value) throws JSONException {
             List<Note> notes = new ArrayList<>();
             JSONArray entries = value.getJSONArray("notes");
             for (int i = 0; i < entries.length(); i++) notes.add(Note.read(entries.getJSONObject(i)));
+            List<String> links = new ArrayList<>();
+            JSONArray extra = value.optJSONArray("mergedLinks");
+            if (extra != null) for (int i = 0; i < extra.length(); i++) links.add(extra.getString(i));
             return new Place(Spot.read(value.getJSONObject("spot")), value.optString("rednote"), notes,
                     value.optBoolean("favorite", true), value.optLong("favoriteAt"),
-                    value.optLong("visitedAt"), value.optLong("plannedAt"));
+                    value.optLong("visitedAt"), value.optLong("plannedAt"), links);
         }
     }
 
@@ -179,7 +227,8 @@ final class JournalStore {
             Map<String, Place> loaded = new LinkedHashMap<>();
             for (int i = 0; i < entries.length(); i++) {
                 Place place = Place.read(entries.getJSONObject(i));
-                loaded.put(place.spot.id, place);
+                Place old = loaded.get(place.spot.id);
+                loaded.put(place.spot.id, old == null ? place : old.mergeDuplicate(place));
             }
             places = loaded;
         } catch (IOException | JSONException error) {

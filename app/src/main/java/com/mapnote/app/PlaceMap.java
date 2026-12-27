@@ -222,6 +222,10 @@ final class PlaceMap extends FrameLayout {
 
     boolean online() { return amap != null || baidu != null; }
 
+    void setSystemInsets(int top, int bottom) {
+        demo.setPadding(0, top, 0, bottom);
+    }
+
     void avoidControls(View... views) {
         controls = views;
         for (View view : views) {
@@ -296,6 +300,8 @@ final class PlaceMap extends FrameLayout {
             return;
         }
         ratings.reset(getWidth(), getHeight(), zoom, controls);
+        ratings.reserve(0, 0, getWidth(), demo.getPaddingTop());
+        ratings.reserve(0, getHeight() - demo.getPaddingBottom(), getWidth(), getHeight());
         for (Pin pin : pins.values()) reservePin(pin.spot, pin);
         if (!online()) {
             for (Spot spot : EXAMPLES) if (!pins.containsKey(spot.id)) reservePin(spot, null);
@@ -327,7 +333,7 @@ final class PlaceMap extends FrameLayout {
             CameraPosition camera = amap.getCameraPosition();
             return camera == null ? 0 : camera.zoom;
         }
-        return 13 + (float) (Math.log(0.104 / demo.span) / Math.log(2));
+        return 13 + (float) (Math.log(DemoViewport.SPAN / demo.span) / Math.log(2));
     }
 
     private void reservePin(Spot spot, Pin pin) {
@@ -337,9 +343,10 @@ final class PlaceMap extends FrameLayout {
         if (pin == null && online()) top = 46;
         ratings.reserve(p.x - 22 * density, p.y - top * density, p.x + 22 * density, p.y + 14 * density);
         if (pin != null && pin.hasStatus()) {
-            float left = p.x + labelLeft(pin, density);
+            float left = online() ? p.x + labelLeft(pin, density) : demo.labelX(pin, p.x);
             float half = labelHalfHeight(pin, density);
-            ratings.reserve(left, p.y - half, left + labelWidth(measure, pin, density), p.y + half);
+            float center = online() ? p.y : demo.labelY(pin, p.y);
+            ratings.reserve(left, center - half, left + labelWidth(measure, pin, density), center + half);
         } else if (!online()) {
             measure.setTextSize(12 * density);
             float width = measure.measureText(spot.name) + 6 * density;
@@ -393,6 +400,18 @@ final class PlaceMap extends FrameLayout {
     void save(Bundle state) {
         if (mapView != null) mapView.onSaveInstanceState(state);
         if (baidu != null) baidu.save(state);
+        if (!online()) {
+            state.putDouble("demoLat", demo.centerLat);
+            state.putDouble("demoLng", demo.centerLng);
+            state.putDouble("demoSpan", demo.span);
+        }
+    }
+
+    void restoreDemo(Bundle state) {
+        demo.centerLat = state.getDouble("demoLat", DemoViewport.LAT);
+        demo.centerLng = state.getDouble("demoLng", DemoViewport.LNG);
+        demo.span = state.getDouble("demoSpan", DemoViewport.SPAN);
+        demo.redraw();
     }
 
     void update(List<Pin> visiblePins, Spot selected, boolean move, boolean examples) {
@@ -436,7 +455,15 @@ final class PlaceMap extends FrameLayout {
         }
     }
 
-    void fitPins() {
+    void resetDemo() {
+        demo.centerLat = DemoViewport.LAT;
+        demo.centerLng = DemoViewport.LNG;
+        demo.span = DemoViewport.SPAN;
+        location = null;
+        demo.redraw();
+    }
+
+    void fitPins(int top, int bottom) {
         if (pins.isEmpty()) return;
         double minLat = Double.POSITIVE_INFINITY, maxLat = Double.NEGATIVE_INFINITY;
         double minLng = Double.POSITIVE_INFINITY, maxLng = Double.NEGATIVE_INFINITY;
@@ -449,9 +476,12 @@ final class PlaceMap extends FrameLayout {
             maxLng = Math.max(maxLng, spot.lng);
             bounds.include(new LatLng(spot.lat, spot.lng));
         }
-        demo.centerLat = (minLat + maxLat) / 2;
+        int height = Math.max(1, getHeight());
+        demo.span = DemoViewport.fitSpan(maxLat - minLat, maxLng - minLng,
+                getWidth(), height, top, bottom, Math.round(52 * density));
+        // Center the extent in the area below the friend banner, leaving room for photos.
+        demo.centerLat = (minLat + maxLat) / 2 + (top - bottom) * demo.span / (2 * height);
         demo.centerLng = (minLng + maxLng) / 2;
-        demo.span = Math.max(0.104, 1.45 * Math.max(maxLat - minLat, maxLng - minLng));
         demo.redraw();
         if (baidu != null) baidu.fit(pins.values());
         if (amap != null) post(() -> {
@@ -504,7 +534,7 @@ final class PlaceMap extends FrameLayout {
         Canvas canvas = new Canvas(marker);
         float x = marker.getWidth() * markerAnchorX(marker), y = marker.getHeight() * MARKER_ANCHOR_Y;
         if (currentLocation) drawDot(canvas, paint, x, y, 8 * density, LOCATION);
-        else drawPin(canvas, paint, pin, x, y, density);
+        else drawPin(canvas, paint, pin, x, y, density, x + labelLeft(pin, density), y);
         return marker;
     }
 
@@ -512,7 +542,8 @@ final class PlaceMap extends FrameLayout {
         return Math.round(30 * getResources().getDisplayMetrics().density) / (float) marker.getWidth();
     }
 
-    private static void drawPin(Canvas canvas, TextPaint paint, Pin pin, float x, float y, float density) {
+    private static void drawPin(Canvas canvas, TextPaint paint, Pin pin, float x, float y, float density,
+                                float labelX, float labelY) {
         if (pin.photo != null) {
             float half = 21 * density;
             RectF frame = new RectF(x - half, y - 45 * density, x + half, y - 7 * density);
@@ -536,7 +567,7 @@ final class PlaceMap extends FrameLayout {
         float offset = pin.shared() ? 10 * density : 0;
         if (pin.ownStatus != null) drawStatusIcon(canvas, paint, pin.checkedIn, x - offset, y, density, OWN_PIN);
         if (pin.friendStatus != null) drawStatusIcon(canvas, paint, true, x + offset, y, density, FRIEND_PIN);
-        drawLabel(canvas, paint, pin, x + labelLeft(pin, density), y, density);
+        drawLabel(canvas, paint, pin, labelX, labelY, density);
     }
 
     private static void drawDot(Canvas canvas, Paint paint, float x, float y, float radius, int color) {
@@ -755,7 +786,7 @@ final class PlaceMap extends FrameLayout {
         private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final GestureDetector gestures;
         private final ScaleGestureDetector scale;
-        private double centerLat = 32.048, centerLng = 118.797, span = 0.104;
+        private double centerLat = DemoViewport.LAT, centerLng = DemoViewport.LNG, span = DemoViewport.SPAN;
 
         DemoMap(Context context) {
             super(context);
@@ -836,9 +867,21 @@ final class PlaceMap extends FrameLayout {
         private float x(double lng) { return (float) (((lng - centerLng) / span + 0.5) * getWidth()); }
         private float y(double lat) { return (float) (((centerLat - lat) / span + 0.5) * getHeight()); }
 
+        private float labelX(Pin pin, float x) {
+            return DemoViewport.labelX(x, labelLeft(pin, density), labelWidth(measure, pin, density),
+                    getWidth(), 5 * density);
+        }
+
+        private float labelY(Pin pin, float y) {
+            float pad = labelHalfHeight(pin, density) + 2 * density;
+            return Math.max(getPaddingTop() + pad, Math.min(y, getHeight() - getPaddingBottom() - pad));
+        }
+
         private boolean labelContains(Pin pin, float touchX, float touchY) {
-            if (!pin.hasStatus() || Math.abs(touchY - y(pin.spot.lat)) > labelHalfHeight(pin, density)) return false;
-            float left = x(pin.spot.lng) + labelLeft(pin, density);
+            float x = x(pin.spot.lng), y = y(pin.spot.lat);
+            if (!pin.hasStatus() || x < 0 || x > getWidth() || y < 0 || y > getHeight()
+                    || Math.abs(touchY - labelY(pin, y)) > labelHalfHeight(pin, density)) return false;
+            float left = labelX(pin, x);
             return touchX >= left && touchX <= left + labelWidth(paint, pin, density);
         }
 
@@ -854,8 +897,9 @@ final class PlaceMap extends FrameLayout {
             super.onDraw(canvas);
             canvas.drawColor(0xffeee5d6);
             canvas.save();
-            canvas.translate(x(118.745), y(32.100));
-            canvas.scale(getWidth() * (float) (0.104 / span) / 400f, getHeight() * (float) (0.104 / span) / 380f);
+            canvas.translate(x(DemoViewport.WEST), y(DemoViewport.NORTH));
+            canvas.scale(getWidth() * (float) (DemoViewport.SPAN / span) / 400f,
+                    getHeight() * (float) (DemoViewport.SPAN / span) / 380f);
             fill(canvas, 0xffdce1c8, 0,0, 135,0, 109,42, 26,94, 0,93);
             fill(canvas, 0xffe0e4ce, 248,0, 400,0, 400,125, 359,117, 327,81, 291,52);
             fill(canvas, 0xffdce1c8, 289,213, 400,182, 400,308, 359,289, 327,257);
@@ -868,12 +912,15 @@ final class PlaceMap extends FrameLayout {
             fill(canvas, 0xffc4d9d5, 187,10, 220,16, 249,43, 245,70, 222,97, 193,104, 167,80, 163,47);
             line(canvas, 0xffaecbc7, 16, 0,328, 90,287, 218,308, 311,344, 402,296);
             canvas.restore();
+            canvas.save();
+            canvas.clipRect(0, getPaddingTop(), getWidth(), getHeight() - getPaddingBottom());
             Map<String, Spot> spots = spots();
             Spot active = spots.get(selected == null ? "" : selected.id);
             for (Spot spot : spots.values()) if (spot != active && !pins.containsKey(spot.id)) pin(canvas, spot, false);
             for (Pin pin : pins.values()) if (!pin.spot.id.equals(active == null ? "" : active.id)) pin(canvas, pin.spot, false);
             if (active != null) pin(canvas, active, true);
             if (location != null) drawDot(canvas, paint, x(location.lng), y(location.lat), 8 * density, LOCATION);
+            canvas.restore();
         }
 
         private void pin(Canvas canvas, Spot spot, boolean active) {
@@ -881,7 +928,7 @@ final class PlaceMap extends FrameLayout {
             if (x < 0 || x > getWidth() || y < 0 || y > getHeight()) return;
             Pin pin = pins.get(spot.id);
             if (pin != null) {
-                drawPin(canvas, paint, pin, x, y, density);
+                drawPin(canvas, paint, pin, x, y, density, labelX(pin, x), labelY(pin, y));
                 if (pin.hasStatus()) return;
             } else {
                 paint.setStyle(Paint.Style.FILL);
