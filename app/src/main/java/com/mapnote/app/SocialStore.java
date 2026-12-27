@@ -286,7 +286,7 @@ final class SocialStore {
         if (!user(viewer).matching) return result;
         Set<String> mine = locations(viewer, visited).keySet();
         for (User candidate : users()) {
-            if (candidate.id.equals(viewer) || !candidate.matching) continue;
+            if (!candidate.matching || !friends(viewer, candidate.id)) continue;
             Match match = new Match(candidate, mine, locations(candidate.id, visited).keySet());
             if (match.percent > 0) result.add(match);
         }

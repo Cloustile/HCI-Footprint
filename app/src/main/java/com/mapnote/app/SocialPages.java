@@ -444,7 +444,7 @@ final class SocialPages {
         app.space(body, 10);
         User user = social.user(viewer);
         LinearLayout item = app.card();
-        item.addView(app.text("重合度为共同地点数除以双方合计的不同地点数。开启后，其他参与者可看到重合度和共同地点数。",
+        item.addView(app.text("重合度为共同地点数除以双方合计的不同地点数。开启后，只有同样开启匹配的互关好友可看到重合度和共同地点数。",
                 13, MUTED, false));
         app.space(item, 6);
         item.addView(app.action(user.matching ? "关闭找搭子" : "开启找搭子",
@@ -463,7 +463,11 @@ final class SocialPages {
             return;
         }
         List<Match> matches = social.matches(viewer, visited);
-        if (matches.isEmpty()) app.emptyState(body, visited ? "暂时没有人和你去过相同的地点" : "暂时没有人和你想去相同的地点");
+        if (matches.isEmpty()) {
+            app.emptyState(body, visited
+                    ? "暂无和你去过相同地点的互关好友"
+                    : "暂无和你想去相同地点的互关好友");
+        }
         for (Match match : matches) {
             String summary = "重合度 " + match.percent + "% · 共同" + (visited ? "去过 " : "想去 ") + match.shared + " 处";
             userCard(body, match.user, summary, () -> profile(match.user.id, () -> plaza(2, visited)));
