@@ -24,12 +24,8 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
-import android.text.SpannableString;
-import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
-import android.text.style.ForegroundColorSpan;
-import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -101,6 +97,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private JournalStore journal;
     private SocialStore social;
     private SocialPages socialPages;
+    private PlaceCovers covers;
     private String viewer;
     private SharedPreferences settings;
     private FrameLayout root, home;
@@ -158,7 +155,8 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
             return;
         }
         socialPages = new SocialPages(this, social, viewer);
-        showPhotos = settings.getBoolean("showPhotos-" + viewer, false);
+        covers = new PlaceCovers(getAssets());
+        showPhotos = settings.getBoolean("showPhotos-" + viewer, true);
 
         getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
         getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
@@ -192,6 +190,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         setContentView(root);
         Bundle accountState = state != null && viewer.equals(state.getString("viewer")) ? state : null;
         createHome(accountState);
+        covers.load(this, mediaWorker, () -> updateMap(false));
         if (accountState != null) restorePage(accountState);
         if (SocialStore.ADMIN.equals(viewer) && page == null) socialPages.profile(viewer, this::showHome);
     }
@@ -215,8 +214,9 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
             return false;
         });
         searchBar.addView(searchField, weighted());
-        searchBar.addView(icon(MapIcon.Symbol.SEARCH, "搜索", PALE, ACCENT, this::search),
-                new LinearLayout.LayoutParams(dp(46), dp(46)));
+        MapIcon searchButton = icon(MapIcon.Symbol.SEARCH, "搜索", PALE, ACCENT, this::search);
+        MapPop.attachButton(searchButton);
+        searchBar.addView(searchButton, new LinearLayout.LayoutParams(dp(46), dp(46)));
         home.addView(searchBar);
 
         mapMode = flatAction(mapLabel, ACCENT, () -> {
@@ -257,7 +257,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         messagesButton = icon(MapIcon.Symbol.CHAT, "消息", WHITE, ACCENT, socialPages::inbox);
         addControl(messagesButton);
         addControl(icon(MapIcon.Symbol.LOCATION, "回到当前位置", WHITE, ACCENT, this::requestLocation));
-        photoButton = icon(MapIcon.Symbol.PHOTO, "地图笔记首图", WHITE, ACCENT, this::togglePhotos);
+        photoButton = icon(MapIcon.Symbol.PHOTO, "地图缩略图", WHITE, ACCENT, this::togglePhotos);
         addControl(photoButton);
         home.addView(controls);
 
@@ -272,7 +272,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         recommendationPanel.setElevation(dp(8));
         recommendationPanel.setVisibility(View.GONE);
         home.addView(recommendationPanel);
-        map.avoidControls(searchBar, controls, preview, mapMode, recommendationPanel);
+        map.avoidControls(searchBar, controls, preview, mapMode, recommendationPanel, footprintBanner);
         footprintBanner.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             if (footprintPeer != null && (b != oldB || r != oldR)) fitFootprints();
         });
@@ -351,6 +351,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     }
 
     private void addControl(MapIcon control) {
+        MapPop.attachButton(control);
         control.setElevation(dp(5));
         controls.addView(control, new LinearLayout.LayoutParams(dp(48), dp(48)));
     }
@@ -359,7 +360,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         showPhotos = !showPhotos;
         settings.edit().putBoolean("showPhotos-" + viewer, showPhotos).apply();
         updateMap(false);
-        photoButton.announceForAccessibility(showPhotos ? "已显示笔记首图" : "已隐藏笔记首图");
+        photoButton.announceForAccessibility(showPhotos ? "已显示地图缩略图" : "已隐藏地图缩略图");
     }
 
     private void scheduleRecommendations() {
@@ -413,22 +414,10 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
             recommendationList.addView(heading);
             for (PlaceMap.Suggestion item : items.subList(0, Math.min(items.size(), MAX_RECOMMENDATIONS))) {
                 String subtitle = item.spot == null ? "搜索此关键词" : item.address;
-                TextView entry = action(item.name, WHITE, INK, () -> {
+                recommendationList.addView(placeRow(item.spot, item.name, subtitle, true, () -> {
                     if (item.spot != null) onSelect(item.spot);
                     else search(item.name);
-                });
-                if (!subtitle.isEmpty()) {
-                    SpannableString label = new SpannableString(item.name + "\n" + subtitle);
-                    int start = item.name.length() + 1;
-                    label.setSpan(new ForegroundColorSpan(MUTED), start, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    label.setSpan(new RelativeSizeSpan(0.9f), start, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    entry.setText(label);
-                }
-                entry.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                entry.setTextSize(15);
-                entry.setMaxLines(2);
-                entry.setEllipsize(TextUtils.TruncateAt.END);
-                recommendationList.addView(entry);
+                }));
             }
         }
         recommendationPanel.scrollTo(0, 0);
@@ -486,13 +475,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
             return;
         }
         for (Spot spot : spots) {
-            String label = spot.address.isEmpty() ? spot.name : spot.name + "\n" + spot.address;
-            TextView result = flatAction(label, ACCENT, () -> {
-                showHome();
-                onSelect(spot);
-            });
-            result.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            results.addView(result);
+            results.addView(placeRow(spot, spot.name, spot.address, false, () -> selectOnMap(spot)));
             View divider = new View(this);
             divider.setBackgroundColor(BORDER);
             results.addView(divider, -1, dp(1));
@@ -503,9 +486,17 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         hideKeyboard();
         home.requestFocus();
         dismissRecommendations();
-        selected = spot;
+        selected = map.withRating(spot);
         updateMap(true);
         renderPreview();
+        MapPop.showCard(preview, dp(30));
+    }
+
+    @Override public void onRatingAvailable(Spot spot) {
+        if (selected == null || !selected.id.equals(spot.id)) return;
+        selected = spot;
+        updateMap(false);
+        if (preview.getVisibility() == View.VISIBLE) renderPreview();
     }
 
     @Override public void onDrop(double lat, double lng) {
@@ -565,6 +556,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     }
 
     private void renderPreview() {
+        MapPop.resetCard(preview);
         preview.removeAllViews();
         preview.scrollTo(0, 0);
         preview.setVisibility(selected == null ? View.GONE : View.VISIBLE);
@@ -572,6 +564,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         Spot spot = selected;
         LinearLayout panel = card();
         LinearLayout headings = row();
+        addPlaceCover(headings, spot, 78, 68);
         LinearLayout labels = column();
         TextView name = text(spot.name, 19, INK, true);
         name.setMaxLines(2);
@@ -607,6 +600,43 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         }
         space(panel, 7);
         panel.addView(placeActions(place));
+    }
+
+    private LinearLayout placeRow(Spot spot, String name, String subtitle, boolean compact, Runnable open) {
+        LinearLayout item = row();
+        pad(item, 8, 7, 8, 7);
+        item.setMinimumHeight(dp(48));
+        addPlaceCover(item, spot, compact ? 54 : 76, compact ? 44 : 58);
+        LinearLayout labels = column();
+        TextView title = text(name, compact ? 15 : 17, INK, true);
+        title.setMaxLines(compact ? 1 : 2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        labels.addView(title);
+        if (!subtitle.isEmpty()) {
+            space(labels, 3);
+            TextView address = text(subtitle, 13, MUTED, false);
+            address.setMaxLines(compact ? 1 : 2);
+            address.setEllipsize(TextUtils.TruncateAt.END);
+            labels.addView(address);
+        }
+        item.addView(labels, weighted());
+        clickableCard(item, open);
+        return item;
+    }
+
+    boolean addPlaceCover(LinearLayout row, Spot spot, int width, int height) {
+        PlaceCovers.Cover cover = covers.find(spot);
+        if (cover == null) return false;
+        ImageView image = new ImageView(this);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setBackground(shape(PALE, 10, 0));
+        image.setClipToOutline(true);
+        image.setContentDescription(cover.name + "实景");
+        covers.bind(image, cover);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(width), dp(height));
+        params.setMarginEnd(dp(10));
+        row.addView(image, params);
+        return true;
     }
 
     private LinearLayout placeActions(Place place) {
@@ -686,9 +716,11 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     private void updateMap(boolean move) {
         Map<String, PlaceMap.Pin> pins = new LinkedHashMap<>();
         Map<String, Bitmap> photos = new LinkedHashMap<>();
+        Map<String, Spot> photoSpots = new LinkedHashMap<>();
         DateFormat markerTime = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault());
         if (showPhotos) {
             for (SocialStore.Entry entry : social.entries(viewer, footprintPeer != null && !compareFootprints ? footprintPeer : null)) {
+                if (footprintPeer != null && !entry.author.id.equals(footprintPeer) && !entry.author.id.equals(viewer)) continue;
                 if (photos.containsKey(entry.spot.id)) {
                     continue;
                 }
@@ -697,8 +729,9 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
                     Bitmap bitmap = thumbnail(item);
                     if (bitmap != null) {
                         photos.put(entry.spot.id, bitmap);
+                        photoSpots.put(entry.spot.id, entry.spot);
+                        break;
                     }
-                    break;
                 }
             }
         }
@@ -710,11 +743,8 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
                 pins.put(place.spot.id, new PlaceMap.Pin(place.spot, place.visited(), status, null,
                         photos.get(place.spot.id)));
             }
-            if (showPhotos) {
-                for (SocialStore.Entry entry : social.entries(viewer, null)) {
-                    Bitmap bitmap = photos.get(entry.spot.id);
-                    if (bitmap != null) pins.putIfAbsent(entry.spot.id, new PlaceMap.Pin(entry.spot, bitmap));
-                }
+            for (Spot spot : photoSpots.values()) {
+                pins.putIfAbsent(spot.id, new PlaceMap.Pin(spot, photos.get(spot.id)));
             }
         } else if (social.friends(viewer, footprintPeer)) {
             Map<String, Place> mine = compareFootprints ? social.locations(viewer, true) : Collections.emptyMap();
@@ -733,7 +763,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
                 pins.put(id, new PlaceMap.Pin(place.spot, true, null, status, photos.get(id)));
             }
         }
-        map.update(new ArrayList<>(pins.values()), selected, move, footprintPeer == null);
+        map.update(new ArrayList<>(pins.values()), selected, move, footprintPeer == null, showPhotos ? covers : null);
         updateControlIcons();
     }
 
@@ -774,7 +804,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         messagesButton.setContentDescription(unread ? "消息，有未读消息" : "消息");
         photoButton.state(showPhotos ? ACCENT : MUTED, showPhotos);
         photoButton.setSelected(showPhotos);
-        photoButton.setContentDescription(showPhotos ? "隐藏地图笔记首图" : "显示地图笔记首图");
+        photoButton.setContentDescription(showPhotos ? "隐藏地图缩略图" : "显示地图缩略图");
     }
 
     private void showFavorites() { socialPages.collections(); }
@@ -793,8 +823,13 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         for (int i = places.size() - 1; i >= 0; i--) {
             Place place = places.get(i);
             LinearLayout item = card();
-            item.addView(text(place.spot.name, 17, INK, true));
-            item.addView(text(placeStatus(place), 13, MUTED, false));
+            LinearLayout line = row();
+            addPlaceCover(line, place.spot, 72, 56);
+            LinearLayout labels = column();
+            labels.addView(text(place.spot.name, 17, INK, true));
+            labels.addView(text(placeStatus(place), 13, MUTED, false));
+            line.addView(labels, weighted());
+            item.addView(line);
             clickableCard(item, () -> showPlace(place.spot.id, "收藏", reopen));
             list.addView(item);
             space(list, 10);
@@ -817,10 +852,15 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
                 icon(MapIcon.Symbol.PLUS, "新笔记", PAPER, ACCENT, () -> editNote(place, null, null)));
         remember("place", id).putBundle("parent", placeOrigin);
         LinearLayout header = card();
-        header.addView(text(place.spot.name, 26, INK, true));
-        if (!place.spot.address.isEmpty()) header.addView(text(place.spot.address, 14, MUTED, false));
+        LinearLayout heading = row();
+        addPlaceCover(heading, place.spot, 98, 82);
+        LinearLayout labels = column();
+        labels.addView(text(place.spot.name, 23, INK, true));
+        if (!place.spot.address.isEmpty()) labels.addView(text(place.spot.address, 14, MUTED, false));
         String status = placeStatus(place);
-        if (!status.isEmpty()) header.addView(text(status, 13, MUTED, false));
+        if (!status.isEmpty()) labels.addView(text(status, 13, MUTED, false));
+        heading.addView(labels, weighted());
+        header.addView(heading);
         space(header, 9);
         header.addView(placeActions(place));
         if (place.favorite && !place.visited()) {
@@ -830,9 +870,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
         space(header, 12);
         LinearLayout links = row();
         links.addView(icon(MapIcon.Symbol.LOCATION, "在地图上看", PAPER, ACCENT, () -> {
-            selected = place.spot;
-            showHome();
-            updateMap(true);
+            selectOnMap(place.spot);
         }));
         addGap(links, 8);
         links.addView(icon(MapIcon.Symbol.LINK, place.rednote.isEmpty() ? "添加小红书链接" : "小红书链接", PAPER, ACCENT, () -> {
@@ -1316,10 +1354,25 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     void showHelp(Runnable back) {
         LinearLayout help = openPage("使用帮助", "资料", back, null);
         remember("help", viewer);
-        helpSection(help, "收藏与打卡", "点五角星收藏，点地图图钉打卡。在个人资料的「收藏」中查看。");
+        helpSection(help, "收藏与打卡", "点书签收藏，点图钉打卡。在个人资料的「收藏」中查看。");
+        helpSection(help, "地点缩略图", "地图默认显示地点图片，优先使用你能查看的笔记首图。点击照片按钮可以隐藏或显示地图缩略图。");
+        help.addView(flatAction("景点照片来源与许可", ACCENT, () -> showCoverCredits(() -> showHelp(back))));
         helpSection(help, "地图与搜索", "用键盘搜索键直接查看结果。长按地图可标记地点。点地图左下角的名称可切换地图服务。");
-        helpSection(help, "高分地点", "双指放大地图可查看更多评分，点圆形评分可查看地点。南京示例地图使用演示分数，在线地图显示地图服务提供的 4.5 分及以上地点。");
+        helpSection(help, "高分地点", "双指放大地图可查看更多评分，点缩略图或评分可查看地点。南京示例地图使用演示分数，在线地图显示地图服务提供的 4.5 分及以上地点。");
         helpSection(help, "地图加载失败", "检查网络后重试。若仍无法加载，请检查地图设置或联系管理员核对密钥、包名和签名。示例地图可离线使用。");
+    }
+
+    private void showCoverCredits(Runnable back) {
+        LinearLayout body = openPage("景点照片来源与许可", "使用帮助", back, null);
+        body.addView(text("照片来自 Wikimedia Commons。应用离线保存缩略图，显示时按画框居中裁切。点击作品名或许可名称可查看原页。", 14, MUTED, false));
+        for (PlaceCovers.Cover cover : covers.all()) {
+            space(body, 12);
+            LinearLayout item = card();
+            item.addView(text(cover.name + " · " + cover.author, 16, INK, true));
+            item.addView(flatAction(cover.title, ACCENT, () -> openLink(cover.source)));
+            item.addView(flatAction(cover.license, ACCENT, () -> openLink(cover.licenseUrl)));
+            body.addView(item);
+        }
     }
 
     private void helpSection(LinearLayout help, String title, String message) {
@@ -1723,7 +1776,11 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
                 return;
             }
             String spot = state.getString("selection");
-            if (spot != null) { selected = Spot.read(new JSONObject(spot)); renderPreview(); updateMap(false); }
+            if (spot != null) {
+                selected = map.withRating(Spot.read(new JSONObject(spot)));
+                renderPreview();
+                updateMap(false);
+            }
             String pending = state.getString("draft");
             if (pending == null) {
                 restoreScreen(state.getBundle("screen"));
@@ -1862,7 +1919,7 @@ public final class MainActivity extends Activity implements PlaceMap.Listener {
     }
 
     MapIcon favoriteButton(boolean favorite, Runnable toggle) {
-        return toggleIcon(MapIcon.Symbol.STAR, favorite ? "取消收藏" : "收藏", favorite, toggle);
+        return toggleIcon(MapIcon.Symbol.BOOKMARK, favorite ? "取消收藏" : "收藏", favorite, toggle);
     }
 
     MapIcon toggleIcon(MapIcon.Symbol symbol, String label, boolean selected, Runnable toggle) {

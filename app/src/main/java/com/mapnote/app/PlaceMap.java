@@ -1,5 +1,8 @@
 package com.mapnote.app;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -10,6 +13,7 @@ import android.graphics.Point;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.GestureDetector;
@@ -17,6 +21,7 @@ import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.animation.LinearInterpolator;
 import android.widget.FrameLayout;
 
 import com.amap.api.maps.AMap;
@@ -28,7 +33,9 @@ import com.amap.api.maps.model.BitmapDescriptor;
 import com.amap.api.maps.model.BitmapDescriptorFactory;
 import com.amap.api.maps.model.CameraPosition;
 import com.amap.api.maps.model.LatLng;
+import com.amap.api.maps.model.Marker;
 import com.amap.api.maps.model.MarkerOptions;
+import com.amap.api.maps.model.animation.ScaleAnimation;
 import com.amap.api.services.core.LatLonPoint;
 import com.amap.api.services.core.ServiceSettings;
 import com.amap.api.services.help.Inputtips;
@@ -51,6 +58,7 @@ import static com.mapnote.app.JournalStore.Spot;
 final class PlaceMap extends FrameLayout {
     interface Listener {
         void onSelect(Spot spot);
+        void onRatingAvailable(Spot spot);
         void onDrop(double lat, double lng);
     }
 
@@ -78,6 +86,9 @@ final class PlaceMap extends FrameLayout {
     private static final int NOTE_PIN = 0xff16786d;
     private static final int LOCATION = 0xff2377df;
     static final float MARKER_ANCHOR_Y = 2f / 3f;
+    static final float PHOTO_HALF_WIDTH = 25;
+    static final float PHOTO_TOP = 45;
+    private static final float PHOTO_BOTTOM = 7;
 
     static final class Pin {
         final Spot spot;
@@ -132,8 +143,13 @@ final class PlaceMap extends FrameLayout {
     private boolean examples = true;
     private final Map<String, Pin> pins = new LinkedHashMap<>();
     private final List<BitmapDescriptor> markerIcons = new ArrayList<>();
+    private final Map<String, Marker> amapMarkers = new LinkedHashMap<>();
+    private final MapArrivals arrivals = new MapArrivals();
+    private final Map<String, ValueAnimator> entering = new LinkedHashMap<>();
+    private boolean providerReady, paused;
     private final float density = getResources().getDisplayMetrics().density;
-    private final MapRatings ratings = new MapRatings(density);
+    private final MapRatings ratings = new MapRatings(density, this::entryScale);
+    private PlaceCovers visibleCovers;
     private final TextPaint measure = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private View[] controls = new View[0];
     private Spot pressedRating;
@@ -185,9 +201,12 @@ final class PlaceMap extends FrameLayout {
                 @Override public void onCameraChange(CameraPosition position) { cameraMoving(); }
                 @Override public void onCameraChangeFinish(CameraPosition position) { cameraIdle(); }
             });
-            amap.setOnMapLoadedListener(this::cameraIdle);
+            amap.setOnMapLoadedListener(() -> {
+                providerReady = true;
+                cameraIdle();
+            });
             if (state == null) amap.moveCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(32.055, 118.794), 13));
-            refreshMarkers();
+            refreshMarkers(false);
             return true;
         } catch (RuntimeException | LinkageError error) {
             if (mapView != null) removeView(mapView);
@@ -200,7 +219,10 @@ final class PlaceMap extends FrameLayout {
 
     boolean enableBaidu(String key, Bundle state, Consumer<String> status, Consumer<String> failure) {
         try {
-            baidu = new BaiduMapLayer(this, key, state, listener, () -> status.accept("百度地图"), message -> {
+            baidu = new BaiduMapLayer(this, key, state, listener, () -> {
+                providerReady = true;
+                status.accept("百度地图");
+            }, message -> {
                 if (baidu == null) return;
                 removeView(baidu.view());
                 baidu.destroy();
@@ -280,10 +302,23 @@ final class PlaceMap extends FrameLayout {
             nearby.clear();
             for (Spot spot : spots) if (MapRatings.high(spot.rating)) nearby.add(spot);
             nearby.sort(Comparator.comparingDouble((Spot spot) -> spot.rating).reversed());
+            if (selected != null && examples) {
+                Spot rated = withRating(selected);
+                if (rated != selected) listener.onRatingAvailable(rated);
+            }
             invalidate();
         };
         if (baidu != null) baidu.searchNearby(center.latitude, center.longitude, radius, result);
         else searchAmap("", "", center, radius, result);
+    }
+
+    Spot withRating(Spot spot) {
+        return MapRatings.withRating(spot, online() ? nearby : DEMO_RATINGS);
+    }
+
+    private boolean hasSelectedBadge(Pin pin) {
+        return examples && selected != null && pin != null && pin.photo != null
+                && selected.id.equals(pin.spot.id) && MapRatings.high(selected.rating);
     }
 
     private Point project(Spot spot) {
@@ -293,20 +328,33 @@ final class PlaceMap extends FrameLayout {
     }
 
     @Override protected void dispatchDraw(Canvas canvas) {
+        // Lay out both layers first. A pin and its score share one animation about the map point.
+        if (!destroyed && !paused && !moving && (!online() || providerReady)) {
+            long now = SystemClock.uptimeMillis();
+            arrivals.begin(now);
+            layoutPlaces();
+            arrivals.end(now);
+        } else ratings.clear();
         super.dispatchDraw(canvas);
+        if (demo.ratingsAlpha < 255) canvas.saveLayerAlpha(null, demo.ratingsAlpha);
+        ratings.draw(canvas);
+        if (demo.ratingsAlpha < 255) canvas.restore();
+    }
+
+    private void layoutPlaces() {
         float zoom = ratingZoom();
-        if (zoom < 11) {
-            ratings.clear();
-            return;
-        }
-        ratings.reset(getWidth(), getHeight(), zoom, controls);
-        ratings.reserve(0, 0, getWidth(), demo.getPaddingTop());
-        ratings.reserve(0, getHeight() - demo.getPaddingBottom(), getWidth(), getHeight());
-        for (Pin pin : pins.values()) reservePin(pin.spot, pin);
+        boolean showScores = zoom >= 11 && demo.ratingsAlpha > 0;
+        if (showScores) {
+            ratings.reset(getWidth(), getHeight(), zoom, controls);
+            ratings.reserve(0, 0, getWidth(), demo.getPaddingTop());
+            ratings.reserve(0, getHeight() - demo.getPaddingBottom(), getWidth(), getHeight());
+        } else ratings.clear();
+        for (Pin pin : pins.values()) reservePin(pin.spot, pin, showScores);
         if (!online()) {
-            for (Spot spot : EXAMPLES) if (!pins.containsKey(spot.id)) reservePin(spot, null);
+            for (Spot spot : EXAMPLES) if (!pins.containsKey(spot.id)) reservePin(spot, null, showScores);
         }
-        if (selected != null && !pins.containsKey(selected.id)) reservePin(selected, null);
+        if (selected != null && !pins.containsKey(selected.id)) reservePin(selected, null, showScores);
+        if (!showScores) return;
         if (location != null) {
             Point p = project(location);
             float r = 11 * density;
@@ -316,11 +364,66 @@ final class PlaceMap extends FrameLayout {
             if (selected != null && selected.id.equals(spot.id)) continue;
             Pin pin = pins.get(spot.id);
             float lift = 0;
-            if (pin != null) lift = pin.photo != null ? 72 : 43;
-            else if (!online() && EXAMPLES.contains(spot)) lift = 40;
-            ratings.offer(spot, project(spot), lift * density);
+            if (pin != null) lift = pin.photo != null ? PHOTO_TOP + 13 : 31;
+            else if (!online() && EXAMPLES.contains(spot)) lift = 31;
+            // Standalone high-rated POIs can use covers too. Existing pins draw their own photo.
+            Bitmap cover = pin == null && visibleCovers != null ? visibleCovers.bitmap(spot) : null;
+            Point p = project(spot);
+            // A lifted score belongs to a pin already handled by reservePin.
+            if (ratings.offer(spot, p, lift * density, cover) && lift == 0) visit(spot, p);
         }
-        ratings.draw(canvas);
+    }
+
+    private void visit(Spot spot, Point point) {
+        // Pins stay usable during cold start. Save their entrance for when the photos are ready.
+        if (!online() && visibleCovers != null && !visibleCovers.loaded() && selected == null) return;
+        int delay = arrivals.visit(spot.id, (float) point.y / Math.max(1, getHeight()));
+        // The selected marker owns the motion during a camera flight. Remember its neighbours
+        // too, so that the end of a selection never launches a second wave of animations.
+        if (delay < 0 || demo.pop.isRunning() || (selected != null && spot.id.equals(selected.id))
+                || !MapPop.enabled()) return;
+
+        if (baidu != null) baidu.animateArrival(spot.id, delay);
+        Marker marker = amapMarkers.get(spot.id);
+        if (marker != null) {
+            ScaleAnimation animation = new ScaleAnimation(MapPop.ARRIVAL_START, 1, MapPop.ARRIVAL_START, 1);
+            animation.setDuration(MapPop.ARRIVAL_MS + delay);
+            animation.setInterpolator(t -> MapPop.arrival(t, delay));
+            marker.setAnimation(animation);
+            marker.startAnimation();
+        }
+
+        ValueAnimator previous = entering.get(spot.id);
+        if (previous != null) previous.cancel();
+        ValueAnimator entry = ValueAnimator.ofFloat(MapPop.ARRIVAL_START, 1);
+        entry.setDuration(MapPop.ARRIVAL_MS + delay);
+        entry.setInterpolator(t -> MapPop.arrival(t, delay));
+        entry.addUpdateListener(value -> demo.redraw());
+        entry.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animation) {
+                entering.remove(spot.id);
+            }
+        });
+        entering.put(spot.id, entry);
+        entry.start();
+    }
+
+    private float entryScale(String id) {
+        ValueAnimator entry = entering.get(id);
+        return entry == null ? 1 : (float) entry.getAnimatedValue();
+    }
+
+    private void stopArrivals() {
+        for (ValueAnimator animator : new ArrayList<>(entering.values())) animator.cancel();
+        demo.redraw();
+    }
+
+    @Override protected void onVisibilityChanged(View view, int visibility) {
+        super.onVisibilityChanged(view, visibility);
+        if (visibility != VISIBLE && arrivals != null) {
+            stopArrivals();
+            arrivals.reset();
+        }
     }
 
     private float ratingZoom() {
@@ -336,12 +439,27 @@ final class PlaceMap extends FrameLayout {
         return 13 + (float) (Math.log(DemoViewport.SPAN / demo.span) / Math.log(2));
     }
 
-    private void reservePin(Spot spot, Pin pin) {
+    private boolean exposed(Point p) {
+        if (p.x < 0 || p.x > getWidth() || p.y < demo.getPaddingTop() + 12 * density
+                || p.y > getHeight() - demo.getPaddingBottom()) return false;
+        // Wait for the pin to clear the search bar or other panels before starting its animation.
+        for (View view : controls) {
+            if (view.getVisibility() == VISIBLE && p.x >= view.getLeft() && p.x < view.getRight()
+                    && p.y >= view.getTop() && p.y < view.getBottom()) return false;
+        }
+        return true;
+    }
+
+    private void reservePin(Spot spot, Pin pin, boolean showScores) {
         Point p = project(spot);
         if (p == null) return;
+        if (exposed(p)) visit(spot, p);
+        if (!showScores) return;
         float top = pin != null && pin.photo != null ? 46 : 14;
+        if (hasSelectedBadge(pin)) top = MapRatings.SELECTED_TOP + 2;
         if (pin == null && online()) top = 46;
-        ratings.reserve(p.x - 22 * density, p.y - top * density, p.x + 22 * density, p.y + 14 * density);
+        float halfWidth = (pin != null && pin.photo != null ? PHOTO_HALF_WIDTH + 1 : 22) * density;
+        ratings.reserve(p.x - halfWidth, p.y - top * density, p.x + halfWidth, p.y + 14 * density);
         if (pin != null && pin.hasStatus()) {
             float left = online() ? p.x + labelLeft(pin, density) : demo.labelX(pin, p.x);
             float half = labelHalfHeight(pin, density);
@@ -380,17 +498,24 @@ final class PlaceMap extends FrameLayout {
     }
 
     void resume() {
+        paused = false;
         if (mapView != null) mapView.onResume();
         if (baidu != null) baidu.resume();
         cameraIdle();
     }
     void pause() {
+        paused = true;
+        stopArrivals();
+        demo.stopPop();
         removeCallbacks(loadNearby);
         if (mapView != null) mapView.onPause();
         if (baidu != null) baidu.pause();
     }
     void destroy() {
         destroyed = true;
+        stopArrivals();
+        amapMarkers.clear();
+        demo.stopPop();
         removeCallbacks(loadNearby);
         if (mapView != null) mapView.onDestroy();
         if (baidu != null) baidu.destroy();
@@ -414,22 +539,42 @@ final class PlaceMap extends FrameLayout {
         demo.redraw();
     }
 
-    void update(List<Pin> visiblePins, Spot selected, boolean move, boolean examples) {
+    private void addCoverPin(Spot spot, PlaceCovers covers) {
+        if (pins.containsKey(spot.id)) return;
+        Bitmap image = covers.bitmap(spot);
+        if (image != null) pins.put(spot.id, new Pin(spot, image));
+    }
+
+    void update(List<Pin> visiblePins, Spot selected, boolean move, boolean examples, PlaceCovers covers) {
+        visibleCovers = covers;
         pins.clear();
-        for (Pin pin : visiblePins) pins.put(pin.spot.id, pin);
+        for (Pin pin : visiblePins) {
+            Bitmap cover = covers == null || pin.photo != null ? null : covers.bitmap(pin.spot);
+            pins.put(pin.spot.id, cover == null ? pin
+                    : new Pin(pin.spot, pin.checkedIn, pin.ownStatus, pin.friendStatus, cover));
+        }
+        if (covers != null && examples) {
+            if (!online()) for (Spot spot : EXAMPLES) addCoverPin(spot, covers);
+            if (selected != null) addCoverPin(selected, covers);
+        }
         this.selected = selected;
+        if (selected != null) {
+            ValueAnimator entry = entering.get(selected.id);
+            if (entry != null) entry.cancel();
+        }
         if (this.examples != examples) {
             this.examples = examples;
             cameraIdle();
         }
-        if (move && selected != null) demo.center(selected);
+        if (selected == null) demo.stopPop();
+        if (move && selected != null && !online()) demo.focus(selected);
         demo.redraw();
         if (baidu != null) {
-            baidu.refreshMarkers(pins, selected, location);
+            baidu.refreshMarkers(pins, selected, location, move);
             if (move && selected != null) baidu.center(selected);
         }
         if (amap == null) return;
-        refreshMarkers();
+        refreshMarkers(move);
         if (move && selected != null) {
             amap.animateCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(selected.lat, selected.lng), 16));
         }
@@ -446,16 +591,17 @@ final class PlaceMap extends FrameLayout {
         demo.center(location);
         demo.redraw();
         if (baidu != null) {
-            baidu.refreshMarkers(pins, selected, location);
+            baidu.refreshMarkers(pins, selected, location, false);
             baidu.center(location);
         }
         if (amap != null) {
-            refreshMarkers();
+            refreshMarkers(false);
             amap.animateCamera(CameraUpdateFactory.newLatLngZoom(point, 16));
         }
     }
 
     void resetDemo() {
+        demo.stopPop();
         demo.centerLat = DemoViewport.LAT;
         demo.centerLng = DemoViewport.LNG;
         demo.span = DemoViewport.SPAN;
@@ -464,6 +610,7 @@ final class PlaceMap extends FrameLayout {
     }
 
     void fitPins(int top, int bottom) {
+        demo.stopPop();
         if (pins.isEmpty()) return;
         double minLat = Double.POSITIVE_INFINITY, maxLat = Double.NEGATIVE_INFINITY;
         double minLng = Double.POSITIVE_INFINITY, maxLng = Double.NEGATIVE_INFINITY;
@@ -491,18 +638,28 @@ final class PlaceMap extends FrameLayout {
         });
     }
 
-    private void refreshMarkers() {
+    private void refreshMarkers(boolean pop) {
+        amapMarkers.clear();
         amap.clear();
         for (BitmapDescriptor descriptor : markerIcons) descriptor.recycle();
         markerIcons.clear();
         for (Pin pin : pins.values()) {
             if (selected == null || !pin.spot.id.equals(selected.id)) addMarker(pin.spot, false);
         }
-        if (selected != null) addMarker(selected, true);
+        if (selected != null) {
+            Marker marker = addMarker(selected, true);
+            if (pop && marker != null && MapPop.enabled()) {
+                ScaleAnimation animation = new ScaleAnimation(MapPop.PEAK, 1, MapPop.PEAK, 1);
+                animation.setDuration(MapPop.DURATION_MS);
+                animation.setInterpolator(MapPop::rebound);
+                marker.setAnimation(animation);
+                marker.startAnimation();
+            }
+        }
         if (location != null) addMarker(location, false);
     }
 
-    private void addMarker(Spot spot, boolean active) {
+    private Marker addMarker(Spot spot, boolean active) {
         MarkerOptions marker = new MarkerOptions().position(new LatLng(spot.lat, spot.lng))
                 .title(spot.name).zIndex(active ? 2 : 1);
         Pin pin = pins.get(spot.id);
@@ -514,8 +671,12 @@ final class PlaceMap extends FrameLayout {
         } else {
             marker.icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_RED));
         }
-        if (spot == location) amap.addMarker(marker);
-        else amap.addMarker(marker).setObject(spot);
+        Marker result = amap.addMarker(marker);
+        if (result != null && spot != location) {
+            result.setObject(spot);
+            amapMarkers.put(spot.id, result);
+        }
+        return result;
     }
 
     Spot spotForMarker(String id) {
@@ -529,12 +690,17 @@ final class PlaceMap extends FrameLayout {
         TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         float right = pin != null && pin.hasStatus()
                 ? labelLeft(pin, density) + labelWidth(paint, pin, density) + 2 * density : 30 * density;
+        // SDK markers include the score in their bitmap so it scales with the photo.
+        float height = hasSelectedBadge(pin) ? (MapRatings.SELECTED_TOP + 2) / MARKER_ANCHOR_Y : 72;
         Bitmap marker = Bitmap.createBitmap(Math.round(30 * density) + (int) Math.ceil(right),
-                Math.round(72 * density), Bitmap.Config.ARGB_8888);
+                Math.round(height * density), Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(marker);
         float x = marker.getWidth() * markerAnchorX(marker), y = marker.getHeight() * MARKER_ANCHOR_Y;
         if (currentLocation) drawDot(canvas, paint, x, y, 8 * density, LOCATION);
-        else drawPin(canvas, paint, pin, x, y, density, x + labelLeft(pin, density), y);
+        else {
+            drawPin(canvas, paint, pin, x, y, density);
+            if (pin.hasStatus()) drawLabel(canvas, paint, pin, x + labelLeft(pin, density), y, density);
+        }
         return marker;
     }
 
@@ -542,24 +708,32 @@ final class PlaceMap extends FrameLayout {
         return Math.round(30 * getResources().getDisplayMetrics().density) / (float) marker.getWidth();
     }
 
-    private static void drawPin(Canvas canvas, TextPaint paint, Pin pin, float x, float y, float density,
-                                float labelX, float labelY) {
-        if (pin.photo != null) {
-            float half = 21 * density;
-            RectF frame = new RectF(x - half, y - 45 * density, x + half, y - 7 * density);
-            paint.setColor(Color.WHITE);
-            canvas.drawRoundRect(frame.left - density, frame.top - density, frame.right + density,
-                    frame.bottom + density, 7 * density, 7 * density, paint);
-            Path shape = new Path();
-            shape.addRoundRect(frame, 6 * density, 6 * density, Path.Direction.CW);
-            int crop = Math.min(pin.photo.getWidth(), pin.photo.getHeight());
-            int left = (pin.photo.getWidth() - crop) / 2;
-            int top = (pin.photo.getHeight() - crop) / 2;
-            canvas.save();
-            canvas.clipPath(shape);
-            canvas.drawBitmap(pin.photo, new android.graphics.Rect(left, top, left + crop, top + crop), frame, paint);
-            canvas.restore();
-        }
+    static boolean hitPhoto(float dx, float dy, float density) {
+        return Math.abs(dx) <= (PHOTO_HALF_WIDTH + 1) * density
+                && dy >= -PHOTO_TOP * density && dy <= -PHOTO_BOTTOM * density;
+    }
+
+    static void drawPhoto(Canvas canvas, Paint paint, Bitmap photo, float x, float y, float density) {
+        float half = PHOTO_HALF_WIDTH * density;
+        RectF frame = new RectF(x - half, y - PHOTO_TOP * density, x + half, y - PHOTO_BOTTOM * density);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(Color.WHITE);
+        paint.setFilterBitmap(true);
+        canvas.drawRoundRect(frame.left - density, frame.top - density, frame.right + density,
+                frame.bottom + density, 8 * density, 8 * density, paint);
+        Path shape = new Path();
+        shape.addRoundRect(frame, 7 * density, 7 * density, Path.Direction.CW);
+        float scale = Math.max(frame.width() / photo.getWidth(), frame.height() / photo.getHeight());
+        float dx = photo.getWidth() * scale / 2, dy = photo.getHeight() * scale / 2;
+        canvas.save();
+        canvas.clipPath(shape);
+        canvas.drawBitmap(photo, null, new RectF(x - dx, frame.centerY() - dy, x + dx, frame.centerY() + dy), paint);
+        canvas.restore();
+    }
+
+    private void drawPin(Canvas canvas, TextPaint paint, Pin pin, float x, float y, float density) {
+        if (pin.photo != null) drawPhoto(canvas, paint, pin.photo, x, y, density);
+        if (hasSelectedBadge(pin)) ratings.drawSelected(canvas, selected.rating, x, y);
         if (!pin.hasStatus()) {
             drawDot(canvas, paint, x, y, 7 * density, NOTE_PIN);
             return;
@@ -567,7 +741,6 @@ final class PlaceMap extends FrameLayout {
         float offset = pin.shared() ? 10 * density : 0;
         if (pin.ownStatus != null) drawStatusIcon(canvas, paint, pin.checkedIn, x - offset, y, density, OWN_PIN);
         if (pin.friendStatus != null) drawStatusIcon(canvas, paint, true, x + offset, y, density, FRIEND_PIN);
-        drawLabel(canvas, paint, pin, labelX, labelY, density);
     }
 
     private static void drawDot(Canvas canvas, Paint paint, float x, float y, float radius, int color) {
@@ -582,7 +755,7 @@ final class PlaceMap extends FrameLayout {
                                        float x, float y, float density, int color) {
         Path icon = new Path();
         if (checkedIn) MapIcon.checkInPath(icon);
-        else MapIcon.starPath(icon);
+        else MapIcon.bookmarkPath(icon);
         canvas.save();
         canvas.translate(x - 12 * density, y - 12 * density);
         canvas.scale(density, density);
@@ -605,7 +778,7 @@ final class PlaceMap extends FrameLayout {
     }
 
     private static float labelLeft(Pin pin, float density) {
-        return (pin.shared() ? 23 : 15) * density;
+        return (pin.photo != null ? PHOTO_HALF_WIDTH + 3 : pin.shared() ? 23 : 15) * density;
     }
 
     private static float labelHalfHeight(Pin pin, float density) {
@@ -786,6 +959,9 @@ final class PlaceMap extends FrameLayout {
         private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final GestureDetector gestures;
         private final ScaleGestureDetector scale;
+        private final ValueAnimator pop = ValueAnimator.ofFloat(0, 1);
+        private float markerScale = 1;
+        private int ratingsAlpha = 255;
         private double centerLat = DemoViewport.LAT, centerLng = DemoViewport.LNG, span = DemoViewport.SPAN;
 
         DemoMap(Context context) {
@@ -793,6 +969,7 @@ final class PlaceMap extends FrameLayout {
             setContentDescription("南京示意地图，双指缩放，点击地点或示例评分，长按添加地点");
             scale = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override public boolean onScale(ScaleGestureDetector detector) {
+                    stopPop();
                     double before = span;
                     span = Math.max(0.004, Math.min(0.416, before / detector.getScaleFactor()));
                     centerLng += (before - span) * (detector.getFocusX() / getWidth() - 0.5);
@@ -812,10 +989,18 @@ final class PlaceMap extends FrameLayout {
                         Pin pin = pins.get(spot.id);
                         float dx = event.getX() - x(spot.lng);
                         float dy = event.getY() - y(spot.lat);
+                        // Keep the final tap target during entry and include the overshoot.
+                        float factor = selected != null && selected.id.equals(spot.id)
+                                ? markerScale : Math.max(1, entryScale(spot.id));
+                        dx /= factor;
+                        dy = (dy - 10 * density) / factor + 10 * density;
+                        if (hasSelectedBadge(pin) && MapRatings.hitSelected(dx, dy, density)) {
+                            nearest = selected;
+                            break;
+                        }
                         float offset = pin != null && pin.shared() ? 10 * density : 0;
                         double candidate = Math.hypot(Math.abs(dx) - offset, dy);
-                        if (pin != null && pin.photo != null && Math.abs(dx) <= 22 * density
-                                && dy >= -45 * density && dy <= -7 * density) {
+                        if (pin != null && pin.photo != null && hitPhoto(dx, dy, density)) {
                             candidate = Math.min(candidate, Math.abs(dx) / 2);
                         }
                         if (candidate < distance) { nearest = spot; distance = candidate; }
@@ -840,6 +1025,7 @@ final class PlaceMap extends FrameLayout {
 
                 @Override public boolean onScroll(MotionEvent first, MotionEvent last, float dx, float dy) {
                     if (last.getPointerCount() > 1) return true;
+                    stopPop();
                     centerLng += span * dx / getWidth();
                     centerLat -= span * dy / getHeight();
                     redraw();
@@ -860,15 +1046,51 @@ final class PlaceMap extends FrameLayout {
         @Override public boolean performClick() { return super.performClick(); }
 
         void center(Spot spot) {
+            stopPop();
             centerLat = spot.lat;
             centerLng = spot.lng;
+        }
+
+        void focus(Spot spot) {
+            if (!MapPop.enabled()) {
+                center(spot);
+                return;
+            }
+            // Search may return a distant place. Only pan across the current viewport.
+            if (Math.abs(centerLat - spot.lat) > span / 2 || Math.abs(centerLng - spot.lng) > span / 2) {
+                center(spot);
+            } else stopPop();
+            double fromLat = centerLat, fromLng = centerLng;
+            boolean panning = fromLat != spot.lat || fromLng != spot.lng;
+            pop.setDuration(MapPop.DURATION_MS);
+            pop.setInterpolator(new LinearInterpolator());
+            pop.addUpdateListener(animation -> {
+                float t = animation.getAnimatedFraction();
+                float travel = MapPop.pan(t);
+                centerLat = fromLat + (spot.lat - fromLat) * travel;
+                centerLng = fromLng + (spot.lng - fromLng) * travel;
+                markerScale = MapPop.scale(t);
+                // Computing a fresh ranking while moving makes intermediate photos flash on screen.
+                ratingsAlpha = panning ? MapPop.ratingsAlpha(t) : 255;
+                redraw();
+            });
+            pop.start();
+        }
+
+        void stopPop() {
+            pop.cancel();
+            pop.removeAllUpdateListeners();
+            markerScale = 1;
+            ratingsAlpha = 255;
+            redraw();
         }
 
         private float x(double lng) { return (float) (((lng - centerLng) / span + 0.5) * getWidth()); }
         private float y(double lat) { return (float) (((centerLat - lat) / span + 0.5) * getHeight()); }
 
         private float labelX(Pin pin, float x) {
-            return DemoViewport.labelX(x, labelLeft(pin, density), labelWidth(measure, pin, density),
+            float factor = selected != null && selected.id.equals(pin.spot.id) ? Math.max(1, markerScale) : 1;
+            return DemoViewport.labelX(x, labelLeft(pin, density) * factor, labelWidth(measure, pin, density),
                     getWidth(), 5 * density);
         }
 
@@ -927,15 +1149,22 @@ final class PlaceMap extends FrameLayout {
             float x = x(spot.lng), y = y(spot.lat), r = density * (active ? 9 : 6);
             if (x < 0 || x > getWidth() || y < 0 || y > getHeight()) return;
             Pin pin = pins.get(spot.id);
+            canvas.save();
+            float factor = active ? markerScale : entryScale(spot.id);
+            canvas.scale(factor, factor, x, y + 10 * density);
             if (pin != null) {
-                drawPin(canvas, paint, pin, x, y, density, labelX(pin, x), labelY(pin, y));
-                if (pin.hasStatus()) return;
+                drawPin(canvas, paint, pin, x, y, density);
             } else {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(active ? MainActivity.PALE : MainActivity.WHITE);
                 canvas.drawCircle(x, y, r + 3 * density, paint);
                 paint.setColor(active ? MainActivity.INK : MainActivity.ACCENT);
                 canvas.drawCircle(x, y, r, paint);
+            }
+            canvas.restore();
+            if (pin != null && pin.hasStatus()) {
+                drawLabel(canvas, paint, pin, labelX(pin, x), labelY(pin, y), density);
+                return;
             }
             paint.setTextSize(12 * density);
             float nameX = Math.max(6 * density, Math.min(x + 11 * density,

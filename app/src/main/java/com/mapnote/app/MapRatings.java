@@ -1,9 +1,9 @@
 package com.mapnote.app;
 
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.Point;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -12,15 +12,19 @@ import android.view.View;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.ToDoubleFunction;
 
 import static com.mapnote.app.JournalStore.Spot;
 
 /** Screen-space placement shared by the offline map and the two SDK maps. */
 final class MapRatings {
-    private static final float RADIUS = 18;
+    private static final float HALF_WIDTH = 17, HALF_HEIGHT = 11;
+    // Overlap the top edge by 5 dp, leaving the subject of the photo visible.
+    private static final float SELECTED_LIFT = PlaceMap.PHOTO_TOP + HALF_HEIGHT - 5;
+    static final float SELECTED_TOP = SELECTED_LIFT + HALF_HEIGHT;
     private final float density;
+    private final ToDoubleFunction<String> scaleFor;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path star = new Path();
     private final List<RectF> occupied = new ArrayList<>();
     private final List<Badge> visible = new ArrayList<>();
     private final RectF viewport = new RectF();
@@ -29,25 +33,44 @@ final class MapRatings {
 
     private static final class Badge {
         final Spot spot;
-        final float x, y;
+        final float x, y, anchorY;
+        final Bitmap photo;
 
-        Badge(Spot spot, float x, float y) {
+        Badge(Spot spot, float x, float y, float anchorY, Bitmap photo) {
             this.spot = spot;
             this.x = x;
             this.y = y;
+            this.anchorY = anchorY;
+            this.photo = photo;
         }
     }
 
-    MapRatings(float density) {
+    MapRatings(float density, ToDoubleFunction<String> scaleFor) {
         this.density = density;
+        this.scaleFor = scaleFor;
         paint.setTypeface(Typeface.DEFAULT_BOLD);
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setTextSize(13 * density);
-        MapIcon.starPath(star);
     }
 
     static boolean high(double score) {
         return score >= 4.5 && score <= 5;
+    }
+
+    // Journal entries don't persist ratings. Recover the current score by exact map ID only.
+    static Spot withRating(Spot spot, List<Spot> candidates) {
+        if (spot.rating > 0) return spot;
+        for (Spot candidate : candidates) {
+            if (candidate.id.equals(spot.id) && high(candidate.rating)) {
+                return new Spot(spot.id, spot.name, spot.address, spot.lat, spot.lng, candidate.rating);
+            }
+        }
+        return spot;
+    }
+
+    static boolean hitSelected(float dx, float dy, float density) {
+        return Math.abs(dx) <= (HALF_WIDTH + 2) * density
+                && Math.abs(dy + SELECTED_LIFT * density) <= (HALF_HEIGHT + 2) * density;
     }
 
     static String format(double score) {
@@ -76,41 +99,55 @@ final class MapRatings {
     }
 
     // Candidates arrive in descending rating order, so the highest score wins a crowded area.
-    void offer(Spot spot, Point point, float lift) {
-        if (visible.size() >= limit || point == null) return;
+    boolean offer(Spot spot, Point point, float lift, Bitmap photo) {
+        if (visible.size() >= limit || point == null) return false;
         float x = point.x, y = point.y - lift;
-        float margin = (RADIUS + 6) * density;
-        RectF bounds = new RectF(x - margin, y - margin, x + margin, y + margin);
-        if (!viewport.contains(bounds)) return;
-        for (RectF rect : occupied) if (RectF.intersects(rect, bounds)) return;
-        for (Badge other : visible) if (Math.hypot(other.x - x, other.y - y) < spacing) return;
-        visible.add(new Badge(spot, x, y));
+        float halfWidth = (photo == null ? HALF_WIDTH + 4 : PlaceMap.PHOTO_HALF_WIDTH + 3) * density;
+        float above = (photo == null ? HALF_HEIGHT + 1 : PlaceMap.PHOTO_TOP + 3) * density;
+        RectF bounds = new RectF(x - halfWidth, y - above, x + halfWidth, y + (HALF_HEIGHT + 1) * density);
+        if (!viewport.contains(bounds)) return false;
+        for (RectF rect : occupied) if (RectF.intersects(rect, bounds)) return false;
+        for (Badge other : visible) if (Math.hypot(other.x - x, other.y - y) < spacing) return false;
+        visible.add(new Badge(spot, x, y, point.y + 10 * density, photo));
+        occupied.add(bounds);
+        return true;
     }
 
     Spot hit(float x, float y) {
         for (Badge badge : visible) {
-            if (Math.hypot(badge.x - x, badge.y - y) <= 22 * density) return badge.spot;
+            float scale = (float) scaleFor.applyAsDouble(badge.spot.id);
+            float centerY = badge.anchorY + (badge.y - badge.anchorY) * scale;
+            if (Math.hypot(badge.x - x, centerY - y) <= 22 * density) return badge.spot;
+            if (badge.photo != null && PlaceMap.hitPhoto(x - badge.x, y - centerY,
+                    density * Math.max(1, scale))) return badge.spot;
         }
         return null;
+    }
+
+    void drawSelected(Canvas canvas, double score, float x, float y) {
+        drawBadge(canvas, score, x, y - SELECTED_LIFT * density);
+    }
+
+    private void drawBadge(Canvas canvas, double score, float x, float y) {
+        float w = HALF_WIDTH * density, h = HALF_HEIGHT * density;
+        paint.setColor(Color.WHITE);
+        canvas.drawRoundRect(x - w, y - h, x + w, y + h, h, h, paint);
+        paint.setColor(0xff14655c);
+        canvas.drawRoundRect(x - w + density, y - h + density, x + w - density, y + h - density,
+                h - density, h - density, paint);
+        paint.setColor(Color.WHITE);
+        canvas.drawText(format(score), x, y - (paint.ascent() + paint.descent()) / 2, paint);
     }
 
     void draw(Canvas canvas) {
         for (Badge badge : visible) {
             float x = badge.x, y = badge.y;
-            paint.setColor(0x45392719);
-            canvas.drawCircle(x, y + 2 * density, (RADIUS + 1) * density, paint);
-            paint.setColor(Color.WHITE);
-            canvas.drawCircle(x, y, RADIUS * density, paint);
-            paint.setColor(0xff14655c);
-            canvas.drawCircle(x, y, (RADIUS - 2) * density, paint);
+            float scale = (float) scaleFor.applyAsDouble(badge.spot.id);
             canvas.save();
-            canvas.translate(x - 5 * density, y - 14 * density);
-            canvas.scale(10 * density / 24, 10 * density / 24);
-            paint.setColor(0xffffdb71);
-            canvas.drawPath(star, paint);
+            canvas.scale(scale, scale, x, badge.anchorY);
+            if (badge.photo != null) PlaceMap.drawPhoto(canvas, paint, badge.photo, x, y, density);
+            drawBadge(canvas, badge.spot.rating, x, y);
             canvas.restore();
-            paint.setColor(Color.WHITE);
-            canvas.drawText(format(badge.spot.rating), x, y + 9 * density, paint);
         }
     }
 }

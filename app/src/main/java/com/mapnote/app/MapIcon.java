@@ -7,7 +7,7 @@ import android.graphics.Path;
 import android.widget.ImageButton;
 
 final class MapIcon extends ImageButton {
-    enum Symbol { SEARCH, USER, STAR, EXPLORE, CHAT, LOCATION, PHOTO, HEART, CHECK_IN, BACK, DOWN, CLOSE, PLUS, SEND, LINK }
+    enum Symbol { SEARCH, USER, BOOKMARK, EXPLORE, CHAT, LOCATION, PHOTO, HEART, CHECK_IN, BACK, DOWN, CLOSE, PLUS, SEND, LINK }
 
     private final Symbol symbol;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -48,8 +48,10 @@ final class MapIcon extends ImageButton {
                 canvas.drawCircle(12, 8, 3.4f, paint);
                 canvas.drawArc(5, 13, 19, 24, 180, 180, false, paint);
                 break;
-            case STAR:
-                starPath(outline);
+            case BOOKMARK:
+                bookmarkPath(outline);
+                paint.setStrokeJoin(Paint.Join.ROUND);
+                if (isSelected()) paint.setStyle(Paint.Style.FILL_AND_STROKE);
                 canvas.drawPath(outline, paint);
                 break;
             case HEART:
@@ -127,16 +129,15 @@ final class MapIcon extends ImageButton {
         canvas.restore();
     }
 
-    static void starPath(Path path) {
+    static void bookmarkPath(Path path) {
         path.reset();
-        for (int i = 0; i < 10; i++) {
-            double angle = Math.PI * i / 5 - Math.PI / 2;
-            float radius = i % 2 == 0 ? 10 : 4.5f;
-            float x = 12 + radius * (float) Math.cos(angle);
-            float y = 12 + radius * (float) Math.sin(angle);
-            if (i == 0) path.moveTo(x, y);
-            else path.lineTo(x, y);
-        }
+        path.moveTo(5, 21);
+        path.lineTo(5, 5);
+        path.quadTo(5, 3, 7, 3);
+        path.lineTo(17, 3);
+        path.quadTo(19, 3, 19, 5);
+        path.lineTo(19, 21);
+        path.lineTo(12, 16.5f);
         path.close();
     }
 

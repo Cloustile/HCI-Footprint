@@ -1,0 +1,149 @@
+[
+  {
+    "id": "demo-west",
+    "name": "颐和路",
+    "aliases": [
+      "颐和路公馆区",
+      "颐和路历史文化街区"
+    ],
+    "file": "demo-west.jpg",
+    "title": "Yihe Road Nanjing.jpg",
+    "author": "Farm",
+    "source": "https://commons.wikimedia.org/wiki/File:Yihe_Road_Nanjing.jpg",
+    "license": "CC BY 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/3.0"
+  },
+  {
+    "id": "demo-east",
+    "name": "南京博物院",
+    "aliases": [
+      "南京博物院(中山东路)"
+    ],
+    "file": "demo-east.jpg",
+    "title": "Nanjing Museum - main building.jpg",
+    "author": "維基小霸王",
+    "source": "https://commons.wikimedia.org/wiki/File:Nanjing_Museum_-_main_building.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0"
+  },
+  {
+    "id": "demo-lake",
+    "name": "玄武湖",
+    "aliases": [
+      "玄武湖公园",
+      "玄武湖景区"
+    ],
+    "file": "demo-lake.jpg",
+    "title": "20260803 Xuanwu Lake, Jiming Temple and Nanjing City Wall.jpg",
+    "author": "Windmemories",
+    "source": "https://commons.wikimedia.org/wiki/File:20260803_Xuanwu_Lake,_Jiming_Temple_and_Nanjing_City_Wall.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0"
+  },
+  {
+    "id": "demo-central",
+    "name": "先锋书店",
+    "aliases": [
+      "先锋书店(五台山店)",
+      "先锋书店(五台山总店)"
+    ],
+    "file": "demo-central.jpg",
+    "title": "Inside Libraire Avant-Garde.jpg",
+    "author": "JosephLai",
+    "source": "https://commons.wikimedia.org/wiki/File:Inside_Libraire_Avant-Garde.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0"
+  },
+  {
+    "id": "demo-south",
+    "name": "老门东",
+    "aliases": [
+      "老门东历史街区",
+      "老门东景区"
+    ],
+    "file": "demo-south.jpg",
+    "title": "Laomendong (Nanjing).jpg",
+    "author": "Zhou Guanhuai",
+    "source": "https://commons.wikimedia.org/wiki/File:Laomendong_(Nanjing).jpg",
+    "license": "CC0",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/deed.en"
+  },
+  {
+    "id": "demo-palace",
+    "name": "总统府",
+    "aliases": [
+      "南京总统府",
+      "南京总统府景区"
+    ],
+    "file": "demo-palace.jpg",
+    "title": "Main gate of the Presidential Palace, Nanjing 1.jpg",
+    "author": "钉钉",
+    "source": "https://commons.wikimedia.org/wiki/File:Main_gate_of_the_Presidential_Palace,_Nanjing_1.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0"
+  },
+  {
+    "id": "demo-temple",
+    "name": "鸡鸣寺",
+    "aliases": [
+      "古鸡鸣寺"
+    ],
+    "file": "demo-temple.jpg",
+    "title": "Jimin temple close view.jpg",
+    "author": "Johnson0323",
+    "source": "https://commons.wikimedia.org/wiki/File:Jimin_temple_close_view.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0"
+  },
+  {
+    "id": "demo-garden",
+    "name": "瞻园",
+    "aliases": [
+      "南京瞻园",
+      "瞻园(太平天国历史博物馆)"
+    ],
+    "file": "demo-garden.jpg",
+    "title": "Zhan Yuan Garden 2018.jpg",
+    "author": "ScareCriterion12",
+    "source": "https://commons.wikimedia.org/wiki/File:Zhan_Yuan_Garden_2018.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0"
+  },
+  {
+    "id": "demo-park",
+    "name": "清凉山公园",
+    "aliases": [],
+    "file": "demo-park.jpg",
+    "title": "南京清凉山公园 - panoramio.jpg",
+    "author": "东京村子",
+    "source": "https://commons.wikimedia.org/wiki/File:%E5%8D%97%E4%BA%AC%E6%B8%85%E5%87%89%E5%B1%B1%E5%85%AC%E5%9B%AD_-_panoramio.jpg",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0"
+  },
+  {
+    "id": "demo-art",
+    "name": "江苏省美术馆",
+    "aliases": [
+      "江苏省美术馆(新馆)"
+    ],
+    "file": "demo-art.jpg",
+    "title": "南京江苏省美术馆新馆 - panoramio.jpg",
+    "author": "东京村子",
+    "source": "https://commons.wikimedia.org/wiki/File:%E5%8D%97%E4%BA%AC%E6%B1%9F%E8%8B%8F%E7%9C%81%E7%BE%8E%E6%9C%AF%E9%A6%86%E6%96%B0%E9%A6%86_-_panoramio.jpg",
+    "license": "CC BY-SA 3.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/3.0"
+  },
+  {
+    "id": "demo-library",
+    "name": "南京图书馆",
+    "aliases": [
+      "南京图书馆(新馆)"
+    ],
+    "file": "demo-library.jpg",
+    "title": "Nanjing Library 1.jpg",
+    "author": "钉钉",
+    "source": "https://commons.wikimedia.org/wiki/File:Nanjing_Library_1.jpg",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0"
+  }
+]
